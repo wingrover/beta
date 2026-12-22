@@ -35,7 +35,7 @@
 
 **After any bolus you give yourself,** there is no offer for about 10 to 15 minutes. One can reach the pump history late, and the calculator would not know about it. Use Beta's own meal screen in that time.
 
-**A dose can start later than 25 seconds after your tap.** Beta stops itself at 25 seconds, but the Dash driver can then wait about 45 more to reach the pod. The widget says "may have gone through, check Beta" while it is unsure.
+**A dose can start later than 25 seconds after your tap.** Beta stops itself at 25 seconds, but the Dash driver can then wait 45 more, sometimes longer, to reach the pod. The widget says "may have gone through, check Beta" while it is unsure. **After any "not confirmed" message, wait for the next loop before using the widget to bolus.** In a rare case a bolus confirmed very late would not be counted until then.
 
 ## Approaches
 
