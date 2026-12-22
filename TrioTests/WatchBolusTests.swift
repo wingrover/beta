@@ -14,12 +14,23 @@ import Testing
     }
 
     @Test("Each message in the table is understood") func parsesEveryRequest() {
-        #expect(request(["t": "status"]) == .status)
+        #expect(request(["t": "status"]) == .status(n: nil))
         #expect(request(["t": "offer", "g": 45]) == .offer(grams: 45))
         #expect(give() == .give(id: "a1", grams: 45, centiunits: 420))
         #expect(request(["t": "outcome", "id": "a1"]) == .outcome(id: "a1"))
         #expect(request(["t": "stop", "id": "a1"]) == .stop(id: "a1"))
-        #expect(request(["t": "status", "extra": 1]) == .status)
+        #expect(request(["t": "status", "extra": 1]) == .status(n: nil))
+    }
+
+    @Test("A status ask may carry a number, and a bad one doesn't lose the ask") func parsesStatusNumber() {
+        #expect(request(["t": "status", "n": NSNumber(value: 7)]) == .status(n: 7))
+        #expect(request(["t": "status", "n": 0]) == .status(n: 0))
+        // The watch uses its clock time in seconds, in a 32-bit number.
+        #expect(request(["t": "status", "n": 1_800_000_000]) == .status(n: 1_800_000_000))
+        #expect(request(["t": "status", "n": NSNumber(value: Int32.max)]) == .status(n: 2_147_483_647))
+        for value: Any in [-1, 1.5, "7", true, NSNull(), Double.nan, Int.max] {
+            #expect(request(["t": "status", "n": value]) == .status(n: nil), "n: \(value)")
+        }
     }
 
     @Test("Grams and dose must be whole numbers, zero or more") func parsesNumbersFromTheWatch() {
@@ -90,14 +101,14 @@ import Testing
 
     @Test("Status leaves out what Beta doesn't know") func buildsStatus() {
         let full = WatchBolus.statusReply(
-            glucose: 140, trend: "Flat", age: 90, mmol: true, iob: -25, step: 5, maxCentiunits: 1000, maxGrams: 250, why: nil
+            n: 7, glucose: 140, trend: "Flat", age: 90, mmol: true, iob: -25, step: 5, maxCentiunits: 1000, maxGrams: 250, why: nil
         )
         #expect(same(full, [
-            "t": "status", "bg": 140, "trend": "Flat", "age": 90, "mmol": 1, "iob": -25,
+            "t": "status", "n": 7, "bg": 140, "trend": "Flat", "age": 90, "mmol": 1, "iob": -25,
             "step": 5, "maxcu": 1000, "maxg": 250, "ok": 1
         ]))
         let empty = WatchBolus.statusReply(
-            glucose: nil, trend: nil, age: nil, mmol: false, iob: nil, step: 10, maxCentiunits: 0, maxGrams: 0, why: .noData
+            n: nil, glucose: nil, trend: nil, age: nil, mmol: false, iob: nil, step: 10, maxCentiunits: 0, maxGrams: 0, why: .noData
         )
         #expect(same(empty, ["t": "status", "mmol": 0, "step": 10, "maxcu": 0, "maxg": 0, "ok": 0, "why": "noData"]))
     }
@@ -420,6 +431,62 @@ import Testing
         #expect(restarted.offer(grams: 30, centiunits: 300) == nil)
         try makeFolder()
         expectClosed(offer, in: restarted)
+    }
+
+    /// In a folder that can be written but not read, the file is replaced but the change can't be forced to storage.
+    @Test("A claim that may not survive a power cut is refused", .enabled(if: getuid() != 0)) func unflushedClaimIsRefused() throws {
+        let ledger = openLedger()
+        let offer = try #require(ledger.offer(grams: 45, centiunits: 420))
+        try FileManager.default.setAttributes([.posixPermissions: 0o300], ofItemAtPath: folder.path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: folder.path) }
+
+        #expect(ledger.claim(id: offer.id, grams: 45, centiunits: 420) == .notSaved)
+        #expect(ledger.offer(grams: 30, centiunits: 300) == nil)
+        #expect(ledger.claim(id: offer.id, grams: 45, centiunits: 420) == .used)
+    }
+
+    @Test("A dose that isn't settled is never dropped for its age") func keepsUnsettledDoses() throws {
+        let ledger = openLedger()
+        func claimed(then phase: WatchBolus.Phase?) throws -> WatchBolus.Entry {
+            let offer = try #require(ledger.offer(grams: 45, centiunits: 420))
+            #expect(isClaimed(ledger.claim(id: offer.id, grams: 45, centiunits: 420)))
+            if let phase { ledger.finish(id: offer.id, phase: phase, done: 0, reason: nil) }
+            return offer
+        }
+        let working = try claimed(then: nil)
+        let delivering = try claimed(then: .delivering)
+        let unknown = try claimed(then: .unknown)
+        let stopped = try claimed(then: .stopped)
+
+        now += 48 * 3600
+        #expect(ledger.offer(grams: 30, centiunits: 300) != nil)
+        #expect(ledger.entry(working.id)?.phase == .working)
+        #expect(ledger.entry(delivering.id)?.phase == .delivering)
+        #expect(ledger.entry(unknown.id)?.phase == .unknown)
+        #expect(ledger.entry(stopped.id) == nil)
+        #expect(openLedger().entry(working.id)?.phase == .unknown)
+    }
+
+    @Test("Once insulin is going in, the outcome can't say it wasn't") func deliveringCannotBecomeNotGiven() throws {
+        let ledger = openLedger()
+        func delivering() throws -> String {
+            let offer = try #require(ledger.offer(grams: 45, centiunits: 420))
+            #expect(isClaimed(ledger.claim(id: offer.id, grams: 45, centiunits: 420)))
+            ledger.finish(id: offer.id, phase: .delivering, done: 100, reason: nil)
+            return offer.id
+        }
+        for phase: WatchBolus.Phase in [.offered, .working, .refused, .carbsOnly, .carbsNotBolus] {
+            let id = try delivering()
+            ledger.finish(id: id, phase: phase, done: 0, reason: .pumpBusy)
+            #expect(ledger.entry(id)?.phase == .delivering, "\(phase)")
+            #expect(ledger.entry(id)?.doneCentiunits == 100)
+        }
+        for phase: WatchBolus.Phase in [.delivering, .delivered, .stopped, .endedEarly, .unknown] {
+            let id = try delivering()
+            ledger.finish(id: id, phase: phase, done: 200, reason: nil)
+            #expect(ledger.entry(id)?.phase == phase)
+            #expect(ledger.entry(id)?.doneCentiunits == 200)
+        }
     }
 
     @Test("Entries are kept for 24 hours") func keepsADay() throws {

@@ -1,4 +1,9 @@
 import Foundation
+#if canImport(Darwin)
+    import Darwin
+#elseif canImport(Glibc)
+    import Glibc
+#endif
 
 /// Remembers every offer made to the watch and what became of it, so that one offer can never give two doses.
 ///
@@ -37,7 +42,8 @@ final class WatchBolusLedger: @unchecked Sendable {
             phase: .offered,
             reason: nil
         )
-        var updated = entries.filter { date.timeIntervalSince($0.offeredAt) < Self.keepFor }
+        // A dose that isn't settled is kept whatever its age: the watch may still ask what happened to it.
+        var updated = entries.filter { $0.phase.isUnsettled || date.timeIntervalSince($0.offeredAt) < Self.keepFor }
         for index in updated.indices { updated[index].closeIfUnused() }
         updated.append(entry)
         guard write(updated) else { return nil }
@@ -119,7 +125,8 @@ final class WatchBolusLedger: @unchecked Sendable {
         }
 
         // Nothing is under way when the app has just started, so any work was cut off part way through. Unused offers
-        // end here too: the file can say "offered" when the watch was told "refused", if saving a claim failed.
+        // end here too, as "nothing was given". That is certain, because `claim` never says yes until "working" has
+        // reached storage: a file that still says "offered" means no dose was allowed, even after a power cut.
         // This needs no write, because every start does it again.
         for index in entries.indices {
             if entries[index].phase.isLive { entries[index].phase = .unknown }
@@ -129,7 +136,8 @@ final class WatchBolusLedger: @unchecked Sendable {
         return entries
     }
 
-    /// Replaces the whole file in one step, so it is never left half written.
+    /// Replaces the whole file in one step, so it is never left half written, and waits until it would survive a power
+    /// cut. `false` if any of that failed; the file may then hold either the old or the new entries.
     @discardableResult private func write(_ entries: [WatchBolus.Entry]) -> Bool {
         var options: Data.WritingOptions = [.atomic]
         #if os(iOS)
@@ -138,10 +146,25 @@ final class WatchBolusLedger: @unchecked Sendable {
         #endif
         do {
             try JSONEncoder().encode(entries).write(to: file, options: options)
-            return true
         } catch {
             return false
         }
+        // The folder too, because it records which file now has this name.
+        return Self.flushToStorage(file) && Self.flushToStorage(file.deletingLastPathComponent())
+    }
+
+    /// Forces a file or folder out of memory and onto storage.
+    private static func flushToStorage(_ url: URL) -> Bool {
+        let descriptor = open(url.path, O_RDONLY)
+        guard descriptor >= 0 else { return false }
+        defer { close(descriptor) }
+        #if canImport(Darwin)
+            // On Apple systems fsync can leave the data in the drive's own cache, which a power cut loses.
+            // No falling back to fsync: if this fails, the dose is refused.
+            return fcntl(descriptor, F_FULLFSYNC) != -1
+        #else
+            return fsync(descriptor) == 0
+        #endif
     }
 }
 
@@ -156,14 +179,17 @@ private extension WatchBolus.Entry {
 
 private extension WatchBolus.Phase {
     var isLive: Bool { self == .working || self == .delivering }
+    var isUnsettled: Bool { isLive || self == .unknown }
 
     /// Only `claim` can start work, and a certain outcome is final. "Unknown" can still become certain.
     func canMove(to next: WatchBolus.Phase) -> Bool {
         switch self {
         case .offered,
              .unknown: return next != .offered && !next.isLive
-        case .delivering,
-             .working: return next != .offered
+        case .working: return next != .offered
+        case .delivering:
+            // The pump has started, so "refused" or "carbs only" can no longer be true.
+            return [.delivering, .delivered, .stopped, .endedEarly, .unknown].contains(next)
         case .carbsNotBolus,
              .carbsOnly,
              .delivered,

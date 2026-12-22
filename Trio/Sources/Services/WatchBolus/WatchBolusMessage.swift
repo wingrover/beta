@@ -9,7 +9,8 @@ enum WatchBolus {
 
     /// What the watch can ask for.
     enum Request: Equatable {
-        case status
+        /// `n` numbers the ask, so the watch can match the answer to it.
+        case status(n: Int?)
         case offer(grams: Int)
         case give(id: String, grams: Int, centiunits: Int)
         case outcome(id: String)
@@ -82,7 +83,9 @@ extension WatchBolus.Request {
 
         switch type {
         case "status":
-            self = .status
+            // The watch numbers its asks by clock time, so `n` is large.
+            // A bad number still gets an answer: asking for status can't do any harm.
+            self = .status(n: Self.wholeNumber(message["n"], upTo: Int(Int32.max)))
         case "offer":
             guard let grams else { return nil }
             self = .offer(grams: grams)
@@ -101,12 +104,12 @@ extension WatchBolus.Request {
     }
 
     /// Zero or more, and never rounded: a number that isn't whole is refused.
-    private static func wholeNumber(_ value: Any?) -> Int? {
+    /// The usual limit is far above any real dose or meal; the user's own limits are checked later.
+    private static func wholeNumber(_ value: Any?, upTo limit: Int = 100_000) -> Int? {
         guard let number = value as? NSNumber else { return nil }
         // true and false also arrive as NSNumber, but always as these two shared objects.
         guard number !== NSNumber(value: true), number !== NSNumber(value: false) else { return nil }
-        // Far above any real dose or meal; the user's own limits are checked later.
-        guard let whole = Int(exactly: number.doubleValue), (0 ... 100_000).contains(whole) else { return nil }
+        guard let whole = Int(exactly: number.doubleValue), (0 ... limit).contains(whole) else { return nil }
         return whole
     }
 }
@@ -115,7 +118,9 @@ extension WatchBolus.Request {
 
 extension WatchBolus {
     /// `why` is the reason dosing isn't allowed right now, `nil` if it is. Values Beta doesn't have are left out.
+    /// `n` is the number the watch sent with its ask.
     static func statusReply(
+        n: Int?,
         glucose: Int?,
         trend: String?,
         age: Int?,
@@ -130,6 +135,7 @@ extension WatchBolus {
             "t": "status", "mmol": mmol ? 1 : 0, "step": step, "maxcu": maxCentiunits, "maxg": maxGrams,
             "ok": why == nil ? 1 : 0
         ]
+        if let n { reply["n"] = n }
         if let glucose { reply["bg"] = glucose }
         if let trend { reply["trend"] = trend }
         if let age { reply["age"] = age }
