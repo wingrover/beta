@@ -6,13 +6,13 @@ import Toybox.Timer;
 import Toybox.WatchUi;
 
 enum LinkState {
-    STATE_STARTING,
+    STATE_READY,
     STATE_ASKING,
     STATE_ANSWERED,
     STATE_MISSED,
     STATE_NOT_SENT,
-    STATE_LATE,
-    STATE_HOLDING
+    STATE_REPLIED_AFTER_ERROR,
+    STATE_LATE
 }
 
 // A saved whole number, or 0 if there is none yet.
@@ -21,26 +21,39 @@ function storedNumber(key as String) as Number {
     return (v instanceof Number) ? (v as Number) : 0;
 }
 
+// A whole number from a message, or null if it isn't there.
+function wholeNumber(msg as Dictionary, key as String) as Number? {
+    var v = msg[key];
+    if (v instanceof Number) {
+        return v as Number;
+    }
+    if (v instanceof Long) { // iOS integers are 64-bit
+        return (v as Long).toNumber();
+    }
+    return null;
+}
+
 // Asks Beta for its status and counts how often, and how fast, it answers. No dosing.
 //
-// Status messages carry no id, so a late answer to one ask could look like a quick answer to
-// the next. After an unanswered ask, the next one is therefore held back until the late answer
-// arrives or HOLD_S has passed. The hold is stored, so reopening the app doesn't skip it.
+// Every ask carries its own number, n, and Beta sends it back. Only a reply with the open ask's
+// number is used, so an old, queued or repeated reply can't pass for an answer.
 class LinkTest {
+    static const MAX_AGE_S = 600; // older glucose than this is not current
+
     private const TICK_MS = 500;
     private const LIMIT_MS = 10000;
-    private const HOLD_S = 30;
 
-    // Everything below survives closing the app.
+    // These survive closing the app. current: answered in time, with current glucose.
     var asked as Number;
     var answered as Number;
+    var current as Number;
     var slowestMs as Number;
-    private var _openAskAt as Number; // clock time of an ask still without an answer, 0 if none
+    private var _lastN as Number;
 
-    var state as LinkState = STATE_STARTING;
+    var state as LinkState = STATE_READY;
     var replyMs as Number = 0;
-    var lateS as Number = 0;
     var reply as Dictionary? = null; // only an answer that counted
+    private var _openN as Number = 0; // the ask still waiting for its reply, 0 if none
     private var _askedAtMs as Number = 0;
     private var _repliedAtMs as Number = 0;
     private var _timer as Timer.Timer;
@@ -48,67 +61,68 @@ class LinkTest {
     function initialize() {
         asked = storedNumber("asked");
         answered = storedNumber("answered");
+        current = storedNumber("current");
         slowestMs = storedNumber("slowestMs");
-        _openAskAt = storedNumber("openAskAt");
+        _lastN = storedNumber("lastN");
         _timer = new Timer.Timer();
     }
 
     function start() as Void {
         Link.onReply = method(:onReply);
         Link.start();
-        // The first ask waits for the first tick, so answers queued from last time arrive
-        // before it and are not counted.
         _timer.start(method(:onTick), TICK_MS, true);
+        ask();
     }
 
     function ask() as Void {
         if (state == STATE_ASKING) {
             return;
         }
+        // At least the clock time, so numbers don't repeat even if the storage is wiped.
+        var now = Time.now().value();
+        _lastN = (now > _lastN) ? now : _lastN + 1;
+        _openN = _lastN;
+        state = STATE_ASKING;
         reply = null;
-        if (holdLeft() > 0) {
-            state = STATE_HOLDING;
-        } else {
-            state = STATE_ASKING;
-            asked += 1;
-            _openAskAt = Time.now().value();
-            _askedAtMs = System.getTimer();
-            save();
-            Link.send({ "t" => "status" }, method(:onSendFailed));
-        }
+        asked += 1;
+        save(); // before sending, so a number is never used twice
+        _askedAtMs = System.getTimer();
+        Link.send({ "t" => "status", "n" => _openN }, method(:onSendFailed));
         WatchUi.requestUpdate();
     }
 
     function onTick() as Void {
-        if (state == STATE_STARTING) {
-            ask();
-        } else if (state == STATE_ASKING && System.getTimer() - _askedAtMs > LIMIT_MS) {
+        if (state == STATE_ASKING && System.getTimer() - _askedAtMs > LIMIT_MS) {
             state = STATE_MISSED;
         }
-        WatchUi.requestUpdate(); // the ages and the countdown move
+        WatchUi.requestUpdate(); // the glucose age moves
     }
 
     function onReply(msg as Dictionary) as Void {
-        if (!"status".equals(msg["t"])) {
+        var n = wholeNumber(msg, "n");
+        if (!"status".equals(msg["t"]) || n == null || _openN == 0 || n != _openN) {
             return;
         }
+        _openN = 0;
         var now = System.getTimer();
-        var tookMs = now - _askedAtMs;
-        if (state == STATE_ASKING && tookMs <= LIMIT_MS) {
+        replyMs = now - _askedAtMs;
+        if (replyMs > LIMIT_MS) {
+            state = STATE_LATE;
+        } else if (state == STATE_NOT_SENT) {
+            state = STATE_REPLIED_AFTER_ERROR;
+        } else {
             state = STATE_ANSWERED;
-            answered += 1;
-            replyMs = tookMs;
-            if (tookMs > slowestMs) {
-                slowestMs = tookMs;
-            }
             reply = msg;
             _repliedAtMs = now;
-        } else if (_openAskAt != 0 && state != STATE_STARTING) {
-            state = STATE_LATE;
-            lateS = Time.now().value() - _openAskAt;
+            answered += 1;
+            if (hasCurrentGlucose(msg)) {
+                current += 1;
+            }
+            if (replyMs > slowestMs) {
+                slowestMs = replyMs;
+            }
+            save();
         }
-        _openAskAt = 0;
-        save();
         WatchUi.requestUpdate();
     }
 
@@ -119,52 +133,41 @@ class LinkTest {
         }
     }
 
-    // Leaves the hold in place, so an answer still on its way can't count in the new run.
+    // Keeps _lastN, so numbers go on from where they were.
     function reset() as Void {
         asked = 0;
         answered = 0;
+        current = 0;
         slowestMs = 0;
+        _openN = 0;
         reply = null;
-        state = STATE_HOLDING;
+        state = STATE_READY;
         save();
         WatchUi.requestUpdate();
     }
 
-    // Seconds until the next ask is allowed, 0 if it is allowed now.
-    function holdLeft() as Number {
-        if (_openAskAt == 0) {
-            return 0;
-        }
-        var waited = Time.now().value() - _openAskAt;
-        return (waited < 0 || waited >= HOLD_S) ? 0 : HOLD_S - waited;
-    }
-
     // A whole number from the last answer, or null if Beta left it out.
     function value(key as String) as Number? {
-        var current = reply;
-        if (current == null) {
-            return null;
-        }
-        var v = current[key];
-        if (v instanceof Number) {
-            return v as Number;
-        }
-        if (v instanceof Long) { // iOS integers are 64-bit
-            return (v as Long).toNumber();
-        }
-        return null;
+        var last = reply;
+        return (last == null) ? null : wholeNumber(last, key);
     }
 
     // Seconds since the glucose reading, counting the time it has been on screen.
     function glucoseAge() as Number? {
         var age = value("age");
-        return age == null ? null : age + (System.getTimer() - _repliedAtMs) / 1000;
+        return (age == null) ? null : age + (System.getTimer() - _repliedAtMs) / 1000;
+    }
+
+    private function hasCurrentGlucose(msg as Dictionary) as Boolean {
+        var age = wholeNumber(msg, "age");
+        return wholeNumber(msg, "bg") != null && age != null && age >= 0 && age <= MAX_AGE_S;
     }
 
     private function save() as Void {
         Storage.setValue("asked", asked);
         Storage.setValue("answered", answered);
+        Storage.setValue("current", current);
         Storage.setValue("slowestMs", slowestMs);
-        Storage.setValue("openAskAt", _openAskAt);
+        Storage.setValue("lastN", _lastN);
     }
 }

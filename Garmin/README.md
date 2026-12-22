@@ -37,8 +37,8 @@ The phone needs a Beta build that includes this app's support, with the watch ad
 3. Leave the phone locked in a pocket for 2 hours.
 4. Ask 10 times, a few minutes apart. Opening the app counts as one ask; so does each press of START.
 
-**Pass: 10/10 answered, each with current glucose.** An answer after 10 seconds doesn't count. An age in orange means the glucose is over 10 minutes old, which is a fail even though the link answered.
+**Pass: the screen says "10/10 current".** That counts answers that came within 10 seconds and carried glucose no more than 10 minutes old. "Answered" underneath also includes answers with old or no glucose, so if it is higher than "current", the link worked but the glucose wasn't fresh.
 
-Anything less than 10/10 is a fail. Note the counts, the slowest reply and any message in red or orange.
+Anything less than 10/10 current is a fail. Note both counts, the slowest reply and any message in red or orange. Counts are kept when the app closes.
 
-After a missed answer the app may say "Wait": it holds the next ask for up to 30 seconds after the last one, so a late answer can't be mistaken for a quick one. Press START when the wait is over. Counts are kept when the app closes.
+Then check Beta's log for an app start during the 2 hours. If there isn't one, Beta stayed in memory the whole time, and the pass doesn't show that iOS can relaunch it for a watch message.

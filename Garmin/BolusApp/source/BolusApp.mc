@@ -19,8 +19,6 @@ class BolusApp extends Application.AppBase {
 }
 
 class LinkTestView extends WatchUi.View {
-    private const OLD_GLUCOSE_S = 600;
-
     private var _test as LinkTest;
 
     function initialize(test as LinkTest) {
@@ -32,28 +30,36 @@ class LinkTestView extends WatchUi.View {
         dc.setColor(Graphics.COLOR_WHITE, Graphics.COLOR_BLACK);
         dc.clear();
 
-        line(dc, 28, Graphics.FONT_XTINY, Graphics.COLOR_LT_GRAY, "Link test");
+        line(dc, 24, Graphics.FONT_XTINY, Graphics.COLOR_LT_GRAY, "Link test");
         drawGlucose(dc);
         drawAge(dc);
         drawState(dc);
-        line(dc, 192, Graphics.FONT_XTINY, Graphics.COLOR_LT_GRAY, "Slowest " + seconds(_test.slowestMs));
-        line(dc, 222, Graphics.FONT_TINY, Graphics.COLOR_WHITE,
-            _test.answered.toString() + "/" + _test.asked.toString() + " answered");
+        var ofAsked = "/" + _test.asked.toString();
+        line(dc, 170, Graphics.FONT_SMALL, Graphics.COLOR_WHITE, _test.current.toString() + ofAsked + " current");
+        line(dc, 200, Graphics.FONT_XTINY, Graphics.COLOR_LT_GRAY, _test.answered.toString() + ofAsked + " answered");
+        line(dc, 226, Graphics.FONT_XTINY, Graphics.COLOR_LT_GRAY, "Slowest " + seconds(_test.slowestMs));
     }
 
     private function drawGlucose(dc as Graphics.Dc) as Void {
         var bg = _test.value("bg");
         if (bg == null) {
-            line(dc, 82, Graphics.FONT_MEDIUM, Graphics.COLOR_LT_GRAY,
-                _test.reply == null ? "--" : "No glucose");
+            if (_test.reply == null) {
+                line(dc, 68, Graphics.FONT_MEDIUM, Graphics.COLOR_LT_GRAY, "--");
+            } else {
+                line(dc, 68, Graphics.FONT_MEDIUM, Graphics.COLOR_ORANGE, "No glucose");
+            }
             return;
         }
-        // 0.0555 is the factor Beta uses, so both show the same number.
-        var text = _test.value("mmol") == 1 ? (bg * 0.0555).format("%.1f") : bg.toString();
-        line(dc, 82, Graphics.FONT_NUMBER_MEDIUM, Graphics.COLOR_WHITE, text);
+        var text = bg.toString();
+        if (_test.value("mmol") == 1) {
+            // Beta's factor and rounding (0.0555, half up), in whole numbers so both always match.
+            var tenths = (bg * 555 + 500) / 1000;
+            text = (tenths / 10).toString() + "." + (tenths % 10).toString();
+        }
+        line(dc, 68, Graphics.FONT_NUMBER_MEDIUM, Graphics.COLOR_WHITE, text);
 
         var width = dc.getTextWidthInPixels(text, Graphics.FONT_NUMBER_MEDIUM);
-        drawTrend(dc, dc.getWidth() / 2 + width / 2 + 24, 82);
+        drawTrend(dc, dc.getWidth() / 2 + width / 2 + 24, 68);
     }
 
     private function drawAge(dc as Graphics.Dc) as Void {
@@ -69,16 +75,17 @@ class LinkTestView extends WatchUi.View {
         } else if (age >= 0) {
             text = age.toString() + " s ago";
         }
-        var isCurrent = age >= 0 && age <= OLD_GLUCOSE_S;
-        line(dc, 130, Graphics.FONT_TINY, isCurrent ? Graphics.COLOR_WHITE : Graphics.COLOR_ORANGE, text);
+        var isCurrent = age >= 0 && age <= LinkTest.MAX_AGE_S;
+        line(dc, 108, Graphics.FONT_TINY, isCurrent ? Graphics.COLOR_WHITE : Graphics.COLOR_ORANGE, text);
     }
 
     private function drawState(dc as Graphics.Dc) as Void {
-        var left = _test.holdLeft();
         var text = "";
         var color = Graphics.COLOR_WHITE;
         switch (_test.state) {
-            case STATE_STARTING:
+            case STATE_READY:
+                text = "Press START";
+                break;
             case STATE_ASKING:
                 text = "Asking...";
                 break;
@@ -91,18 +98,19 @@ class LinkTestView extends WatchUi.View {
                 color = Graphics.COLOR_RED;
                 break;
             case STATE_NOT_SENT:
-                text = "Couldn't send";
+                text = "Send error";
                 color = Graphics.COLOR_RED;
                 break;
-            case STATE_LATE:
-                text = "Late reply, " + _test.lateS.toString() + " s";
+            case STATE_REPLIED_AFTER_ERROR:
+                text = "Error, then reply";
                 color = Graphics.COLOR_ORANGE;
                 break;
-            case STATE_HOLDING:
-                text = left > 0 ? "Wait " + left.toString() + " s" : "Press START";
+            case STATE_LATE:
+                text = "Late reply, " + seconds(_test.replyMs);
+                color = Graphics.COLOR_ORANGE;
                 break;
         }
-        line(dc, 162, Graphics.FONT_TINY, color, text);
+        line(dc, 138, Graphics.FONT_TINY, color, text);
     }
 
     // Beta sends its own trend names. Anything without a direction draws no arrow.

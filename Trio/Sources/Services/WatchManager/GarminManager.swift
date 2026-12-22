@@ -198,7 +198,8 @@ final class BaseGarminManager: NSObject, GarminManager, Injectable {
 
         // The restoration identifier lets iOS relaunch the app in the background when a watch
         // message arrives after the app was suspended and removed from memory. Keep it stable:
-        // iOS matches it across launches.
+        // iOS matches it across launches. The message that woke the app may itself be lost,
+        // because this manager is only created once Core Data has loaded.
         connectIQ?.initialize(
             withUrlScheme: "Trio",
             uiOverrideDelegate: self,
@@ -1026,7 +1027,11 @@ final class BaseGarminManager: NSObject, GarminManager, Injectable {
 
         debugGarmin("Garmin: Bolus app asked for status")
         Task { @MainActor in
-            let status = await self.bolusAppStatus()
+            var status = await self.bolusAppStatus()
+            // The watch numbers each ask and only trusts the reply that carries its number.
+            if let number = request["n"] as? Int {
+                status["n"] = number
+            }
             self.sendMessage(status, to: app, appName: "bolus app")
         }
     }
