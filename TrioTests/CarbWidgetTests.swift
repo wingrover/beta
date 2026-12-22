@@ -223,6 +223,36 @@ import Testing
         #expect(await saves.entries.count == 1)
     }
 
+    @Test("An app that wakes up too late saves nothing") func lateStart() async throws {
+        let tappedAt = Date()
+        let id = try choose(30, at: tappedAt)
+        var late = logger()
+        late.currentDate = { tappedAt.addingTimeInterval(CarbWidget.saveStartLimit) }
+        await late.log(selectionID: id, tappedAt: tappedAt)
+        #expect(await saves.entries.isEmpty)
+        #expect(failure != nil)
+    }
+
+    @Test("A save whose claim was replaced saves nothing and leaves the new choice alone") func replacedClaim() async throws {
+        let old = Date().addingTimeInterval(-60)
+        let id = try choose(30, at: old)
+        await logger(ready: { [store] in
+            store.update { $0.select(45, maxCarbs: nil, now: Date()) }
+        }).log(selectionID: id, tappedAt: old)
+        #expect(await saves.entries.isEmpty)
+        #expect(store.state.selection?.grams == 45)
+        #expect(store.state.outcome == nil)
+    }
+
+    @Test("A stray tap does not hide a save in progress") func strayTapWhileSaving() async throws {
+        let id = try choose(30)
+        _ = store.update { $0.claim(id: id, now: Date()) }
+        await logger().log(selectionID: "stray", tappedAt: Date())
+        #expect(store.state.saving?.id == id)
+        #expect(store.state.outcome == nil)
+        #expect(await saves.entries.isEmpty)
+    }
+
     @Test("A failed start or save is reported, never shown as logged") func failures() async throws {
         await logger(ready: { throw SaveError() }).log(selectionID: try choose(30), tappedAt: Date())
         #expect(await saves.entries.isEmpty)
@@ -241,21 +271,18 @@ import Testing
     }
 
     @Test("Waiting for the app ends when it is ready, has failed, or takes too long") @MainActor func readiness() async throws {
-        let original = AppReadiness.state
-        defer { AppReadiness.state = original }
-
-        AppReadiness.state = .starting
-        await #expect(throws: AppReadiness.NotReadyError.self) { try await AppReadiness.waitUntilReady(timeout: 0.2) }
-
-        AppReadiness.state = .failed
-        await #expect(throws: AppReadiness.NotReadyError.self) { try await AppReadiness.waitUntilReady() }
-
-        AppReadiness.state = .starting
-        Task { @MainActor in
-            try await Task.sleep(for: .milliseconds(200))
-            AppReadiness.state = .ready
+        await #expect(throws: AppReadiness.NotReadyError.self) {
+            try await AppReadiness.waitUntilReady(timeout: 0.2, state: { .starting })
         }
-        try await AppReadiness.waitUntilReady(timeout: 5)
+        await #expect(throws: AppReadiness.NotReadyError.self) {
+            try await AppReadiness.waitUntilReady(state: { .failed })
+        }
+        var checks = 0
+        try await AppReadiness.waitUntilReady(timeout: 5, state: {
+            checks += 1
+            return checks < 4 ? .starting : .ready
+        })
+        #expect(checks >= 4)
     }
 
     @Test("storeCarbs throws when Core Data refuses the save") func storeCarbsReportsFailure() async throws {

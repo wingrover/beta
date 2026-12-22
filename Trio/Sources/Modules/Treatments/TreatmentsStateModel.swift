@@ -722,11 +722,17 @@ extension Treatments {
             } catch {
                 debug(.default, "\(DebuggingIdentifiers.failed) Failed to save carbs: \(error)")
                 await MainActor.run {
+                    // Otherwise the next loop result closes the sheet, and this alert with it.
+                    self.addButtonPressed = false
                     self.isAwaitingDeterminationResult = false
                     self.showDeterminationFailureAlert = true
-                    self.determinationFailureMessage = String(
-                        localized: "The meal could not be saved. No carbs were logged and no insulin was delivered."
-                    )
+                    self.determinationFailureMessage = self.externalInsulin && self.amount > 0
+                        ? String(
+                            localized: "The meal could not be saved. Neither the carbs nor your injected insulin were recorded. Enter both again."
+                        )
+                        : String(
+                            localized: "The meal could not be saved. No carbs were logged and no insulin was delivered."
+                        )
                 }
                 return false
             }

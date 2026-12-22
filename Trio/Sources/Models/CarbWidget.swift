@@ -14,6 +14,9 @@ enum CarbWidget {
     static let staleAfter: TimeInterval = 10 * 60
     /// A save that has not reported back by now is shown as "check Beta", never as logged.
     static let savingLimit: TimeInterval = 30
+    /// A save may only begin this soon after its claim. Kept below `savingLimit`, so carbs can never arrive late
+    /// behind a widget that has already offered a new choice.
+    static let saveStartLimit: TimeInterval = 25
     static let outcomeLifetime: TimeInterval = 10 * 60
     /// A change is only shown between readings at most this far apart.
     static let maxDeltaGap: TimeInterval = 15 * 60
@@ -175,8 +178,23 @@ extension CarbWidget {
             return .claimed(current)
         }
 
-        mutating func finish(_ outcome: Outcome) {
+        /// The last check before writing: this claim is still the current one, and still recent.
+        func maySave(id: String, now: Date) -> Bool {
+            guard let saving, saving.id == id else { return false }
+            let age = now.timeIntervalSince(saving.startedAt)
+            return age >= 0 && age < CarbWidget.saveStartLimit
+        }
+
+        /// Records how a claimed save ended. Ignored when that save is no longer the current one.
+        mutating func finish(id: String, _ outcome: Outcome) {
+            guard saving?.id == id else { return }
             saving = nil
+            self.outcome = outcome
+        }
+
+        /// Explains a tap that claimed nothing, without hiding a save that is running or unaccounted for.
+        mutating func reject(_ outcome: Outcome) {
+            guard saving == nil else { return }
             self.outcome = outcome
         }
     }

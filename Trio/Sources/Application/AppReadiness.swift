@@ -15,10 +15,13 @@ import Foundation
 
     /// Returns once the app is ready. Throws if starting failed, or is still going after `timeout`; iOS gives a
     /// background intent about 30 seconds in all.
-    static func waitUntilReady(timeout: TimeInterval = 20) async throws {
+    static func waitUntilReady(
+        timeout: TimeInterval = 20,
+        state: @MainActor () -> State = { AppReadiness.state }
+    ) async throws {
         let deadline = Date().addingTimeInterval(timeout)
-        while state != .ready {
-            guard state != .failed, Date() < deadline else { throw NotReadyError() }
+        while state() != .ready {
+            guard state() != .failed, Date() < deadline else { throw NotReadyError() }
             try await Task.sleep(for: .milliseconds(100))
         }
     }
