@@ -505,7 +505,8 @@ extension Treatments {
                 let isProteinPresent = protein > 0
 
                 if isCarbsPresent || isFatPresent || isProteinPresent {
-                    await saveMeal()
+                    // Without its carbs on record the bolus must not go out: stop here and say so.
+                    guard await saveMeal() else { return }
                 }
 
                 if isInsulinGiven {
@@ -693,10 +694,11 @@ extension Treatments {
 
         // MARK: - Carbs
 
-        func saveMeal() async {
-            do {
-                guard carbs > 0 || fat > 0 || protein > 0 else { return }
+        /// Returns false when the meal could not be saved; the alert then says that nothing was logged.
+        func saveMeal() async -> Bool {
+            guard carbs > 0 || fat > 0 || protein > 0 else { return true }
 
+            do {
                 await MainActor.run {
                     self.carbs = min(self.carbs, self.maxCarbs)
                     self.fat = min(self.fat, self.maxFat)
@@ -717,7 +719,19 @@ extension Treatments {
                     fpuID: fat > 0 || protein > 0 ? UUID().uuidString : nil
                 )]
                 try await carbsStorage.storeCarbs(carbsToStore, areFetchedFromRemote: false)
+            } catch {
+                debug(.default, "\(DebuggingIdentifiers.failed) Failed to save carbs: \(error)")
+                await MainActor.run {
+                    self.isAwaitingDeterminationResult = false
+                    self.showDeterminationFailureAlert = true
+                    self.determinationFailureMessage = String(
+                        localized: "The meal could not be saved. No carbs were logged and no insulin was delivered."
+                    )
+                }
+                return false
+            }
 
+            do {
                 // only perform determine basal sync if the user doesn't use the pump bolus, otherwise the enact bolus func in the APSManger does a sync
                 if amount <= 0 {
                     await MainActor.run {
@@ -726,8 +740,9 @@ extension Treatments {
                     try await apsManager.determineBasalSync()
                 }
             } catch {
-                debug(.default, "\(DebuggingIdentifiers.failed) Failed to save carbs: \(error)")
+                debug(.default, "\(DebuggingIdentifiers.failed) Carbs saved, but updating the loop failed: \(error)")
             }
+            return true
         }
 
         // MARK: - Presets
