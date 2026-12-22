@@ -4,7 +4,8 @@ import Testing
 @testable import Trio
 
 private let allReasons: [BolusOffer.Reason] = [
-    .off, .oldGlucose, .noLoop, .noData, .pumpBusy, .recentBolus, .maxIOB, .maxBolus, .notNeeded, .notReady
+    .off, .oldGlucose, .noLoop, .noData, .pumpBusy, .recentBolus, .maxIOB, .maxBolus, .notNeeded, .notReady,
+    .unconfirmed
 ]
 
 private let trickyDoses = ["0.05", "2.9", "3.1", "3.15", "30"]
@@ -15,7 +16,7 @@ private let trickyDoses = ["0.05", "2.9", "3.1", "3.15", "30"]
     private func good() -> BolusOffer.Inputs {
         BolusOffer.Inputs(
             allowed: true, glucoseDate: now, loopDate: now, iobKnown: true,
-            pumpReady: true, bolusSinceLoop: false, recommended: 3.1
+            pumpRefusal: nil, bolusSinceLoop: false, recommended: 3.1
         )
     }
 
@@ -34,7 +35,7 @@ private let trickyDoses = ["0.05", "2.9", "3.1", "3.15", "30"]
         // Everything fails at first; each step mends the check just reported, so the next one must show.
         var inputs = BolusOffer.Inputs(
             allowed: false, glucoseDate: nil, loopDate: .distantPast, iobKnown: false,
-            pumpReady: false, bolusSinceLoop: true, recommended: 0
+            pumpRefusal: .pumpBusy, bolusSinceLoop: true, recommended: 0
         )
         #expect(BolusOffer.decide(inputs, now: now) == .none(.off))
         inputs.allowed = true
@@ -45,7 +46,7 @@ private let trickyDoses = ["0.05", "2.9", "3.1", "3.15", "30"]
         #expect(BolusOffer.decide(inputs, now: now) == .none(.noData))
         inputs.iobKnown = true
         #expect(BolusOffer.decide(inputs, now: now) == .none(.pumpBusy))
-        inputs.pumpReady = true
+        inputs.pumpRefusal = nil
         #expect(BolusOffer.decide(inputs, now: now) == .none(.recentBolus))
         inputs.bolusSinceLoop = false
         #expect(BolusOffer.decide(inputs, now: now) == .none(.notNeeded))
@@ -140,7 +141,7 @@ private let trickyDoses = ["0.05", "2.9", "3.1", "3.15", "30"]
     private let determined = Date(timeIntervalSince1970: 1_800_000_000)
 
     private func missed(_ seconds: TimeInterval, isSMB: Bool, now: TimeInterval) -> Bool {
-        let bolus = BolusOffer.PastBolus(date: determined.addingTimeInterval(seconds), isSMB: isSMB)
+        let bolus = BolusOffer.PastBolus(date: determined.addingTimeInterval(seconds), units: 0.1, isSMB: isSMB)
         return BolusOffer.hasMissedBolus(
             [bolus], determinedAt: determined, weighedSince: determined.addingTimeInterval(now - 360)
         )
@@ -159,13 +160,214 @@ private let trickyDoses = ["0.05", "2.9", "3.1", "3.15", "30"]
     }
 
     @Test("A bolus just before the figures may not have reached them yet") func margin() {
-        #expect(missed(-59, isSMB: false, now: 60))
-        #expect(!missed(-60, isSMB: false, now: 60))
+        #expect(missed(-599, isSMB: false, now: 60), "A bolus given by hand can reach the history minutes late")
+        #expect(!missed(-600, isSMB: false, now: 60))
+        #expect(missed(-59, isSMB: true, now: 400))
+        #expect(!missed(-60, isSMB: true, now: 400))
         #expect(!missed(-290, isSMB: true, now: 100), "The last loop's small bolus is counted")
     }
 
     @Test("No boluses, none missed") func none() {
         #expect(!BolusOffer.hasMissedBolus([], determinedAt: determined, weighedSince: determined))
+    }
+}
+
+@Suite("Bolus offer: past boluses over time") struct BolusOfferHistoryTests {
+    private let determined = Date(timeIntervalSince1970: 1_800_000_000)
+
+    private func at(_ seconds: TimeInterval) -> Date { determined.addingTimeInterval(seconds) }
+    private func bolus(_ seconds: TimeInterval, _ units: Decimal, isSMB: Bool = true) -> BolusOffer.PastBolus {
+        BolusOffer.PastBolus(date: at(seconds), units: units, isSMB: isSMB)
+    }
+
+    @Test("Each bolus leaves the 6 minutes in turn, and the block ends when under 20% is left") func leavesInTurn() {
+        let history = BolusOffer.History(
+            determinedAt: determined, boluses: [bolus(-290, 0.3), bolus(-200, 0.3), bolus(-100, 0.3)]
+        )
+        #expect(history.blocks(3, at: at(69)))
+        #expect(history.blocks(3, at: at(70)), "0.6 U is exactly 20% of 3 U, which still blocks")
+        #expect(history.blocks(3, at: at(159)))
+        #expect(!history.blocks(3, at: at(160)))
+        #expect(!history.blocks(4.6, at: at(0)), "A larger dose is not blocked by the same boluses")
+        #expect(!history.blocks(4.6, at: at(300)))
+    }
+
+    // The evaluator needs Core Data's file, so LinuxTests skips this one.
+    #if canImport(CoreData)
+        @Test("The widget's copy of the recent-bolus rule matches the validator's") func sameRule() {
+            #expect(BolusOffer.recentWindow == TimeInterval(BolusSafetyEvaluator.recentBolusWindowMinutes * 60))
+            #expect(BolusOffer.recentThreshold == BolusSafetyEvaluator.recentBolusThreshold)
+        }
+    #endif
+
+    @Test("A block does not end by itself for a bolus the calculator has not counted") func uncountedStays() {
+        let history = BolusOffer.History(determinedAt: determined, boluses: [bolus(10, 1)])
+        #expect(history.blocks(3, at: at(20)))
+        #expect(history.blocks(3, at: at(370)))
+        #expect(history.blocks(3, at: at(2000)))
+    }
+
+    @Test("A tap decides from the stored boluses at that moment") func tap() throws {
+        var snapshot = CarbWidget.Snapshot(
+            reading: nil, units: "mg/dL", high: 180, low: 70, target: 100, colorScheme: "staticColor", maxCarbs: 250
+        )
+        #expect(snapshot.offer(grams: 30, at: at(0)) == nil)
+        snapshot.doses = [30: .dose(3), 45: BolusOffer.none(.maxIOB)]
+        #expect(snapshot.offer(grams: 30, at: at(0)) == nil, "Without the boluses a dose cannot be judged")
+        snapshot.history = BolusOffer.History(determinedAt: determined, boluses: [bolus(-100, 0.65)])
+        let stored = try JSONDecoder().decode(CarbWidget.Snapshot.self, from: JSONEncoder().encode(snapshot))
+        #expect(stored == snapshot)
+        #expect(stored.offer(grams: 30, at: at(259)) == BolusOffer.none(.recentBolus))
+        #expect(stored.offer(grams: 30, at: at(260)) == .dose(3))
+        #expect(stored.offer(grams: 45, at: at(0)) == BolusOffer.none(.maxIOB))
+        #expect(stored.offer(grams: 15, at: at(0)) == nil)
+    }
+
+    // The loop saves its figures, then the pump spends seconds on the small bolus. Nothing recalculates afterwards.
+    @Test("In closed loop with a small bolus every 5 minutes, a 3 U offer stays available") func closedLoop() {
+        var boluses: [BolusOffer.PastBolus] = [bolus(-290, 0.1)]
+        for loop in 0 ... 2 {
+            let start = TimeInterval(loop * 300)
+            boluses.append(bolus(start + 5, 0.1))
+            // The first recalculation, while the pump is still giving the small bolus.
+            let delivering = BolusOffer.PumpState(isBolusing: true, isSuspended: false, isUncertain: false)
+            let offer = BolusOffer.decide(
+                BolusOffer.Inputs(
+                    allowed: true, glucoseDate: at(start - 5), loopDate: at(start - 290), iobKnown: true,
+                    pumpRefusal: BolusOffer.refusal(delivering, ahead: true), bolusSinceLoop: false, recommended: 3
+                ),
+                now: at(start + 6)
+            )
+            var snapshot = CarbWidget.Snapshot(
+                reading: nil, units: "mg/dL", high: 180, low: 70, target: 100, colorScheme: "staticColor", maxCarbs: 250
+            )
+            snapshot.doses = [30: offer]
+            snapshot.history = BolusOffer.History(determinedAt: at(start), boluses: boluses)
+            for second in stride(from: start + 6, through: start + 306, by: 1) {
+                #expect(snapshot.offer(grams: 30, at: at(second)) == .dose(3), "\(second) s")
+            }
+        }
+    }
+}
+
+@Suite("Bolus offer: the pump") struct BolusOfferPumpTests {
+    private func refusal(bolusing: Bool = false, suspended: Bool = false, uncertain: Bool = false, ahead: Bool)
+        -> BolusOffer.Reason?
+    {
+        BolusOffer.refusal(
+            BolusOffer.PumpState(isBolusing: bolusing, isSuspended: suspended, isUncertain: uncertain), ahead: ahead
+        )
+    }
+
+    @Test("Only a bolus in progress is overlooked, and only when working ahead") func pumpRule() {
+        for ahead in [true, false] {
+            #expect(refusal(ahead: ahead) == nil)
+            #expect(refusal(suspended: true, ahead: ahead) == .pumpBusy)
+            #expect(refusal(uncertain: true, ahead: ahead) == .unconfirmed)
+            #expect(refusal(bolusing: true, suspended: true, uncertain: true, ahead: ahead) == .unconfirmed)
+            #expect(BolusOffer.refusal(nil, ahead: ahead) == .pumpBusy)
+        }
+        #expect(refusal(bolusing: true, ahead: true) == nil)
+        #expect(refusal(bolusing: true, ahead: false) == .pumpBusy)
+    }
+}
+
+/// Everything around the send step, which itself is the app's own code.
+private final class FakePump: @unchecked Sendable {
+    let start = Date(timeIntervalSince1970: 1_800_000_000)
+    var steps: [String] = []
+    var amounts: [Double] = []
+    var allowed = true
+    var state: BolusOffer.PumpState? = .init(isBolusing: false, isSuspended: false, isUncertain: false)
+    var boluses: [BolusOffer.PastBolus] = []
+    var historyReadable = true
+    /// Runs while the past boluses are being read, which is the last thing awaited before the pump.
+    var duringHistory: () -> Void = {}
+    var answer: (success: Bool, message: String)? = (true, "")
+
+    var sender: BolusSender {
+        BolusSender(
+            isAllowed: { self.allowed },
+            pump: { self.state },
+            roundForPump: { units in (1 ... 600).map { Double($0) / 20 }.last { $0 <= units } ?? 0 },
+            history: {
+                self.steps.append("history")
+                self.duringHistory()
+                return self.historyReadable ? BolusOffer.History(determinedAt: self.start, boluses: self.boluses) : nil
+            },
+            enact: { amount, callback in
+                self.steps.append("enact")
+                self.amounts.append(amount)
+                if let answer = self.answer { callback(answer.success, answer.message) }
+            },
+            currentDate: { self.start.addingTimeInterval(60) }
+        )
+    }
+
+    func send(_ units: Decimal = 3.1, mayStart: Bool = true) async -> [BolusResult] {
+        var results: [BolusResult] = []
+        await sender.send(units, mayStart: {
+            self.steps.append("mayStart")
+            return mayStart
+        }, report: { results.append($0) })
+        return results
+    }
+}
+
+@Suite("Bolus offer: sending") struct BolusSenderTests {
+    private let pump = FakePump()
+
+    private func notGiven(_ reason: BolusOffer.Reason) -> [BolusResult] { [.notGiven(reason: reason.text)] }
+
+    @Test("Past boluses are read again, then the time is checked, then the pump is asked once") func order() async {
+        #expect(await pump.send() == [.started])
+        #expect(pump.steps == ["history", "mayStart", "enact"])
+        #expect(pump.amounts == [3.1])
+    }
+
+    @Test("Too late means the pump is not asked") func tooLate() async {
+        #expect(await pump.send(mayStart: false) == [.tooLate])
+        #expect(pump.steps == ["history", "mayStart"])
+    }
+
+    @Test("Whatever changes while past boluses are read is noticed") func changes() async {
+        pump.duringHistory = { self.pump.allowed = false }
+        #expect(await pump.send() == notGiven(.off))
+        pump.allowed = true
+        pump.duringHistory = { self.pump.state?.isUncertain = true }
+        #expect(await pump.send() == notGiven(.unconfirmed))
+        pump.duringHistory = { self.pump.state = .init(isBolusing: true, isSuspended: false, isUncertain: false) }
+        #expect(await pump.send() == notGiven(.pumpBusy))
+        pump.duringHistory = { self.pump.state = nil }
+        #expect(await pump.send() == notGiven(.pumpBusy))
+        #expect(pump.amounts.isEmpty)
+    }
+
+    @Test("A bolus since the check, or an unreadable history, stops it") func history() async {
+        let given = pump.start.addingTimeInterval(59)
+        pump.boluses = [.init(date: given, units: 0.6, isSMB: true)]
+        #expect(await pump.send() == [.started], "Under 20% of 3.1 U")
+        pump.boluses = [.init(date: given, units: 0.65, isSMB: true)]
+        #expect(await pump.send() == notGiven(.recentBolus))
+        pump.boluses = [.init(date: given, units: 0.05, isSMB: false)]
+        #expect(await pump.send() == notGiven(.recentBolus))
+        pump.historyReadable = false
+        #expect(await pump.send() == notGiven(.noData))
+        #expect(pump.amounts == [3.1])
+    }
+
+    @Test("A dose the pump would round is not sent") func rounding() async {
+        #expect(await pump.send(3.12) == notGiven(.pumpBusy))
+        #expect(pump.amounts.isEmpty)
+    }
+
+    @Test("The pump's answer is passed on, and silence stays silence") func answers() async {
+        pump.answer = (false, "Error! Bolus failed with error: comms lost")
+        #expect(await pump.send() == [.unknown])
+        pump.answer = (false, BolusResult.refusalText)
+        #expect(await pump.send() == notGiven(.pumpBusy))
+        pump.answer = nil
+        #expect(await pump.send() == [])
     }
 }
 
@@ -187,7 +389,8 @@ private let trickyDoses = ["0.05", "2.9", "3.1", "3.15", "30"]
         CarbWidget.Snapshot(
             reading: CarbWidget.Reading(glucose: glucose, date: now, trend: nil, previous: nil),
             units: "mg/dL", high: 180, low: 70, target: 100, colorScheme: "staticColor", maxCarbs: 250,
-            doses: doses, determinedAt: now.addingTimeInterval(loop)
+            doses: doses, determinedAt: now.addingTimeInterval(loop),
+            history: doses.map { _ in BolusOffer.History(determinedAt: now, boluses: []) }
         )
     }
 
@@ -323,6 +526,55 @@ private let trickyDoses = ["0.05", "2.9", "3.1", "3.15", "30"]
         #expect(!unknown.unsettledBolus)
     }
 
+    @Test("Opening Beta settles nothing while the pump may still be working on the bolus") func openedWhileRunning() throws {
+        store.choose { $0.select(30, offer: .dose(3.1), maxCarbs: nil, now: now) }
+        let first = try #require(store.state.selection)
+        _ = claim(first, after: 0)
+        store.bolusStarted(id: first.id)
+        let running = store.state
+        store.appOpened(now: now.addingTimeInterval(45))
+        #expect(store.state == running)
+
+        // Past the 30 seconds carbs may be chosen again, but no dose.
+        store.choose { $0.select(15, offer: .dose(1.5), maxCarbs: nil, now: now.addingTimeInterval(46)) }
+        let second = try #require(store.state.selection)
+        #expect(second.offer == BolusOffer.none(.noData))
+        #expect(claim(second, after: 47) == .superseded)
+
+        // Logging only carbs meanwhile must not lose track of the bolus.
+        store.choose { $0.select(15, offer: nil, maxCarbs: nil, now: now.addingTimeInterval(48)) }
+        let carbs = try #require(store.state.selection)
+        store.update { _ = $0.claim(id: carbs.id, withBolus: false, now: now.addingTimeInterval(49)) }
+        store.update { _ = $0.finish(id: carbs.id, .logged(grams: 15, at: now.addingTimeInterval(49))) }
+        #expect(store.state.unsettledBolus)
+
+        store.update { _ = $0.finish(id: first.id, .bolusNotGiven(grams: 30, reason: "x", at: now.addingTimeInterval(50))) }
+        store.bolusReturned(id: first.id)
+        #expect(!store.state.unsettledBolus, "A certain result settles it")
+        #expect(store.state.outcome == .logged(grams: 15, at: now.addingTimeInterval(49)))
+    }
+
+    @Test("A bolus that returns unknown stays unsettled until Beta is next opened") func returnedUnknown() throws {
+        store.choose { $0.select(30, offer: .dose(3.1), maxCarbs: nil, now: now) }
+        let first = try #require(store.state.selection)
+        _ = claim(first, after: 0)
+        store.bolusStarted(id: first.id)
+        store.appOpened(now: now.addingTimeInterval(45))
+        store.update { _ = $0.finish(id: first.id, .bolusUnknown(grams: 30, units: 3.1, at: now.addingTimeInterval(50))) }
+        store.bolusReturned(id: first.id)
+        #expect(store.state.unsettledBolus)
+        store.appOpened(now: now.addingTimeInterval(60))
+        #expect(!store.state.unsettledBolus)
+    }
+
+    @Test("If Beta was killed during a bolus, opening it settles") func killed() throws {
+        store.choose { $0.select(30, offer: .dose(3.1), maxCarbs: nil, now: now) }
+        _ = claim(try #require(store.state.selection), after: 0)
+        // A new process knows of no running bolus.
+        store.appOpened(now: now.addingTimeInterval(45))
+        #expect(!store.state.unsettledBolus && store.state.saving == nil)
+    }
+
     @Test("A result that arrives after Beta was opened is still shown") func resultAfterOpening() throws {
         var (state, id) = try chosen()
         _ = state.claim(id: id, withBolus: true, now: now)
@@ -418,6 +670,7 @@ private let trickyDoses = ["0.05", "2.9", "3.1", "3.15", "30"]
             state.lastClaimedID = "c"
             state.finishedID = "d"
             state.closedSelectionID = "e"
+            state.bolusClaimID = "f"
             state.unsettledBolus = true
             state.reoffer = choice
             let decoded = try JSONDecoder().decode(CarbWidget.State.self, from: JSONEncoder().encode(state))
@@ -664,5 +917,55 @@ private let trickyDoses = ["0.05", "2.9", "3.1", "3.15", "30"]
         await logger(ready: { throw TestError() }).log(selectionID: id, withBolus: true, tappedAt: recorder.now)
         #expect(recorder.calls.isEmpty)
         #expect(failure != nil && !store.state.unsettledBolus)
+    }
+
+    @Test("Beta opened while the pump is slow to answer settles nothing until it does") func openedDuringBolus() async throws {
+        let id = try choose()
+        await logger(bolus: { [recorder, store] report in
+            recorder.advance(40)
+            store.appOpened(now: recorder.now)
+            #expect(store.state.unsettledBolus && store.state.saving?.id == id)
+            report(.unknown)
+        }).log(selectionID: id, withBolus: true, tappedAt: recorder.now)
+        #expect(isUnknown && store.state.unsettledBolus)
+        store.appOpened(now: recorder.now)
+        #expect(!store.state.unsettledBolus, "The logger must say when the bolus has returned")
+    }
+
+    @Test("A small bolus from the loop between the check and the send means NOT given") func smallBolusBetween() async throws {
+        let pump = FakePump()
+        let id = try choose()
+        let logger = CarbWidgetLogger(
+            store: store,
+            waitUntilReady: {},
+            maxCarbs: { 250 },
+            dose: { _ in .dose(3.1) },
+            save: { _, _ in
+                pump.boluses.append(.init(date: pump.start.addingTimeInterval(59), units: 0.7, isSMB: true))
+            },
+            bolus: { units, mayStart, report in await pump.sender.send(units, mayStart: mayStart, report: report) },
+            currentDate: { [recorder] in recorder.now }
+        )
+        await logger.log(selectionID: id, withBolus: true, tappedAt: recorder.now)
+        #expect(notGivenReason == BolusOffer.Reason.recentBolus.text)
+        #expect(pump.amounts.isEmpty && !store.state.unsettledBolus)
+    }
+
+    @Test("A send delayed past the limit is stopped by the real send step") func lateInSender() async throws {
+        let pump = FakePump()
+        pump.duringHistory = { [recorder] in recorder.advance(25) }
+        let id = try choose()
+        let logger = CarbWidgetLogger(
+            store: store,
+            waitUntilReady: {},
+            maxCarbs: { 250 },
+            dose: { _ in .dose(3.1) },
+            save: { _, _ in },
+            bolus: { units, mayStart, report in await pump.sender.send(units, mayStart: mayStart, report: report) },
+            currentDate: { [recorder] in recorder.now }
+        )
+        await logger.log(selectionID: id, withBolus: true, tappedAt: recorder.now)
+        #expect(BolusResult.notGiven(reason: notGivenReason ?? "") == .tooLate)
+        #expect(pump.amounts.isEmpty)
     }
 }

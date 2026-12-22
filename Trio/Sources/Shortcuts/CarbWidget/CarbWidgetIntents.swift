@@ -24,8 +24,9 @@ import WidgetKit
     func perform() async throws -> some IntentResult {
         if let store = CarbWidget.Store.shared {
             let snapshot = store.snapshot
+            let now = Date()
             store.choose {
-                $0.select(grams, offer: snapshot?.doses?[grams], maxCarbs: snapshot?.maxCarbs, now: Date())
+                $0.select(grams, offer: snapshot?.offer(grams: grams, at: now), maxCarbs: snapshot?.maxCarbs, now: now)
             }
         }
         return .result()

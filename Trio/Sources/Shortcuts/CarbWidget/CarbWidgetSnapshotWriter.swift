@@ -91,15 +91,13 @@ final class CarbWidgetSnapshotWriter: Injectable, SettingsObserver {
 
     /// The widget isn't redrawn: it reads a dose only when an amount is tapped, and iOS redraws it then.
     @MainActor private func writeDoses(to store: CarbWidget.Store) async {
-        let service = TrioApp.resolver.resolve(BolusOfferService.self)!
-        var doses: [Int: BolusOffer] = [:]
-        for grams in CarbWidget.presets {
-            guard !Task.isCancelled else { return }
-            doses[grams] = await service.offer(grams: grams)
-        }
+        let ahead = await TrioApp.resolver.resolve(BolusOfferService.self)!.offersAhead(for: CarbWidget.presets)
         // A cancelled task's doses may come from before the glucose now in the snapshot.
-        guard !Task.isCancelled, var snapshot = written ?? store.snapshot, snapshot.doses != doses else { return }
-        snapshot.doses = doses
+        guard !Task.isCancelled, let ahead, var snapshot = written ?? store.snapshot,
+              snapshot.doses != ahead.offers || snapshot.history != ahead.history
+        else { return }
+        snapshot.doses = ahead.offers
+        snapshot.history = ahead.history
         store.snapshot = snapshot
         written = snapshot
     }

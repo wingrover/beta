@@ -34,9 +34,25 @@ final class BolusOfferService: Injectable {
 
     /// Beta's recommended bolus for these carbs, if every safety check passes.
     func offer(grams: Int) async -> BolusOffer {
+        await offer(grams: grams, basis: await currentBasis(), ahead: false)
+    }
+
+    /// Offers to show later, with the past boluses that then decide whether each still stands. Nil if cancelled.
+    func offersAhead(for presets: [Int]) async -> (offers: [Int: BolusOffer], history: BolusOffer.History)? {
+        let basis = await currentBasis()
+        let history = await pastBoluses(determinedAt: basis.determinedAt)
+        var offers: [Int: BolusOffer] = [:]
+        for grams in presets {
+            guard !Task.isCancelled else { return nil }
+            offers[grams] = await offer(grams: grams, basis: basis, ahead: true)
+            if history == nil, case .dose = offers[grams] { offers[grams] = BolusOffer.none(.noData) }
+        }
+        return (offers, history ?? BolusOffer.History(determinedAt: .distantPast, boluses: []))
+    }
+
+    private func offer(grams: Int, basis: Basis, ahead: Bool) async -> BolusOffer {
         // Checked first only to save the work: `check` includes it.
         guard isAllowed else { return .none(.off) }
-        let basis = await currentBasis()
         let result = await calculator.handleBolusCalculation(
             carbs: Decimal(grams),
             useFattyMealCorrection: false,
@@ -49,47 +65,38 @@ final class BolusOfferService: Injectable {
         )
         // Rounded once more by the pump, as the meal screen does, so both show the same dose.
         let units = BolusOffer.cleaned(apsManager.roundBolus(amount: result.insulinCalculated))
-        guard let reason = await check(units, basis: basis) else { return .dose(units) }
+        guard let reason = await check(units, basis: basis, ahead: ahead) else { return .dose(units) }
         // With carbs to dose for, no carbs in the result means the calculator failed, not that no bolus is needed.
         return .none(reason == .notNeeded && result.wholeCob <= 0 ? .noData : reason)
     }
 
     /// Every safety check, for any dose, such as one the user has edited. Nil means it passed.
     func check(units: Decimal) async -> BolusOffer.Reason? {
-        await check(units, basis: await currentBasis())
+        await check(units, basis: await currentBasis(), ahead: false)
     }
 
-    private func check(_ units: Decimal, basis: Basis) async -> BolusOffer.Reason? {
-        // One start for both checks on past boluses, so that none can fall between them.
-        let weighedSince = Date().addingTimeInterval(-Double(BolusSafetyEvaluator.recentBolusWindowMinutes * 60))
-        var iobKnown = basis.isComplete && iobService.currentIOB != nil
-        var bolusSinceLoop = false
-        if let determinedAt = basis.determinedAt {
-            do {
-                let boluses = try await boluses(since: determinedAt.addingTimeInterval(-BolusOffer.historyDelay))
-                bolusSinceLoop = BolusOffer.hasMissedBolus(boluses, determinedAt: determinedAt, weighedSince: weighedSince)
-            } catch {
-                debug(.service, "\(DebuggingIdentifiers.failed) Bolus offer: could not read past boluses: \(error)")
-                iobKnown = false
-            }
-        }
-
+    /// Working `ahead` leaves out what can change before the tap: past boluses, and a bolus in progress.
+    private func check(_ units: Decimal, basis: Basis, ahead: Bool) async -> BolusOffer.Reason? {
+        let history = ahead ? nil : await pastBoluses(determinedAt: basis.determinedAt)
+        let now = Date()
         let decision = BolusOffer.decide(
             BolusOffer.Inputs(
                 allowed: isAllowed,
                 glucoseDate: basis.glucoseDate,
                 loopDate: basis.loopDate,
-                iobKnown: iobKnown,
-                pumpReady: isPumpReady,
-                bolusSinceLoop: bolusSinceLoop,
+                iobKnown: basis.isComplete && iobService.currentIOB != nil && (ahead || history != nil),
+                pumpRefusal: BolusOffer.refusal(pumpState, ahead: ahead),
+                bolusSinceLoop: history?.blocks(units, at: now) ?? false,
                 recommended: units
             ),
-            now: Date()
+            now: now
         )
         if case let .none(reason) = decision { return reason }
 
         do {
-            switch try await bolusSafetyValidator.validate(bolusAmount: units, lookbackStart: weighedSince) {
+            // Looking back from the far future finds no recent bolus, which leaves that part to the tap.
+            let lookback = ahead ? Date.distantFuture : now.addingTimeInterval(-BolusOffer.recentWindow)
+            switch try await bolusSafetyValidator.validate(bolusAmount: units, lookbackStart: lookback) {
             case .allowed: return nil
             case .rejected(.exceedsMaxBolus): return .maxBolus
             case .rejected(.exceedsMaxIOB): return .maxIOB
@@ -105,11 +112,15 @@ final class BolusOfferService: Injectable {
     /// Asks the pump for a bolus, once, and reports as soon as the outcome is known. The caller must have checked the dose.
     /// `mayStart` is asked at the last moment before the pump command.
     func bolus(_ units: Decimal, mayStart: () -> Bool, report: @escaping (BolusResult) -> Void) async {
-        guard isAllowed else { return report(.notGiven(reason: BolusOffer.Reason.off.text)) }
-        // enactBolus rounds down without saying so, and the report would then claim more than was given.
-        guard let pump = apsManager.pumpManager,
-              let amount = BolusOffer.deliverable(units, rounding: { pump.roundToSupportedBolusVolume(units: $0) })
-        else { return report(.notGiven(reason: BolusOffer.Reason.pumpBusy.text)) }
+        let sender = BolusSender(
+            isAllowed: { self.isAllowed },
+            pump: { self.pumpState },
+            roundForPump: { self.apsManager.pumpManager?.roundToSupportedBolusVolume(units: $0) ?? 0 },
+            history: { await self.pastBoluses(determinedAt: await self.currentBasis().determinedAt) },
+            enact: { amount, callback in
+                await self.apsManager.enactBolus(amount: amount, isSMB: false, callback: callback)
+            }
+        )
 
         // The pump's own code may wait for Bluetooth before it sends the command. Asking iOS to keep Beta running
         // makes it much less likely that Beta is suspended there and sends the command late.
@@ -121,14 +132,7 @@ final class BolusOfferService: Injectable {
             }
         }
 
-        // Nothing may be awaited between these two lines.
-        if mayStart() {
-            await apsManager.enactBolus(amount: amount, isSMB: false) { success, message in
-                report(BolusResult(enacted: success, message: message))
-            }
-        } else {
-            report(.tooLate)
-        }
+        await sender.send(units, mayStart: mayStart, report: report)
 
         if taskID != .invalid {
             await UIApplication.shared.endBackgroundTask(taskID)
@@ -138,9 +142,26 @@ final class BolusOfferService: Injectable {
 
     // MARK: - Reading
 
-    private var isPumpReady: Bool {
-        guard let status = apsManager.pumpManager?.status.pumpStatus else { return false }
-        return !status.bolusing && !status.suspended
+    private var pumpState: BolusOffer.PumpState? {
+        guard let status = apsManager.pumpManager?.status else { return nil }
+        let pumpStatus = status.pumpStatus
+        return BolusOffer.PumpState(
+            isBolusing: pumpStatus.bolusing,
+            isSuspended: pumpStatus.suspended,
+            isUncertain: status.deliveryIsUncertain
+        )
+    }
+
+    /// Nil if the loop has no figures the calculator would use, or the boluses can't be read.
+    private func pastBoluses(determinedAt: Date?) async -> BolusOffer.History? {
+        guard let determinedAt else { return nil }
+        do {
+            let start = BolusOffer.History.start(determinedAt: determinedAt, now: Date())
+            return BolusOffer.History(determinedAt: determinedAt, boluses: try await boluses(since: start))
+        } catch {
+            debug(.service, "\(DebuggingIdentifiers.failed) Bolus offer: could not read past boluses: \(error)")
+            return nil
+        }
     }
 
     private func currentBasis() async -> Basis {
@@ -188,7 +209,11 @@ final class BolusOfferService: Injectable {
             }
             return events.compactMap { event in
                 guard let timestamp = event.timestamp else { return nil }
-                return BolusOffer.PastBolus(date: timestamp, isSMB: event.bolus?.isSMB ?? false)
+                return BolusOffer.PastBolus(
+                    date: timestamp,
+                    units: event.bolus?.amount?.decimalValue ?? 0,
+                    isSMB: event.bolus?.isSMB ?? false
+                )
             }
         }
     }

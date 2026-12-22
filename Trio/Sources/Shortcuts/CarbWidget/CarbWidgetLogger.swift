@@ -85,6 +85,9 @@ struct CarbWidgetLogger {
             }
         }
         guard mayStart() else { return report(.tooLate) }
+        // The pump can take longer to answer than a save may run, so opening Beta must not settle this meanwhile.
+        store.bolusStarted(id: selection.id)
+        defer { store.bolusReturned(id: selection.id) }
         await bolus(units, mayStart, report)
         // Ignored if a result was reported. Without one, the pump may or may not have the command.
         finish(selection, .bolusUnknown(grams: grams, units: units, at: currentDate()))

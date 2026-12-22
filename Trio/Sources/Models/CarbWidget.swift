@@ -61,15 +61,26 @@ extension CarbWidget {
         var doses: [Int: BolusOffer]?
         /// When the loop last worked out the figures the doses come from.
         var determinedAt: Date?
+        /// Stored with `doses`, which are worked out as if there had been no recent bolus.
+        var history: BolusOffer.History?
+
+        /// The bolus for an amount tapped now, nil if none has been worked out.
+        func offer(grams: Int, at now: Date) -> BolusOffer? {
+            guard let offer = doses?[grams], let history else { return nil }
+            if case let .dose(units) = offer, history.blocks(units, at: now) { return .some(.none(.recentBolus)) }
+            return offer
+        }
 
         /// Doses belong to the glucose, loop and settings they came from, so a change in any of them drops the old ones.
         func keepingDoses(from old: Snapshot?) -> Snapshot {
             guard var old else { return self }
-            let doses = old.doses
+            let (doses, history) = (old.doses, old.history)
             old.doses = self.doses
+            old.history = self.history
             guard old == self else { return self }
             var kept = self
             kept.doses = doses
+            kept.history = history
             return kept
         }
 
@@ -78,6 +89,7 @@ extension CarbWidget {
             guard var old else { return true }
             old.doses = doses
             old.determinedAt = determinedAt
+            old.history = history
             return old != self
         }
     }
@@ -209,6 +221,8 @@ extension CarbWidget {
         var closedSelectionID: String?
         /// A bolus was claimed and its result is not known. No other bolus is offered until it is, or Beta is opened.
         var unsettledBolus = false
+        /// The claim that bolus belongs to. Kept apart from `lastClaimedID`, which a later carbs-only claim replaces.
+        var bolusClaimID: String?
         /// A choice the app made because the dose changed. Kept apart from `selection`, which the extension writes.
         var reoffer: Selection?
 
@@ -250,6 +264,7 @@ extension CarbWidget {
                 units = shown
                 // Unsettled from the start: if Beta is killed at any point from here, it stays that way.
                 unsettledBolus = true
+                bolusClaimID = id
             }
             lastClaimedID = id
             saving = Saving(id: id, grams: current.grams, startedAt: now, units: units)
@@ -267,7 +282,7 @@ extension CarbWidget {
         /// Ends a claim that wrote nothing because the dose had moved, and offers the new dose as a new choice.
         mutating func offerAgain(_ selection: Selection, offer: BolusOffer, now: Date) {
             guard let saving, saving.id == selection.id else { return }
-            if saving.units != nil { unsettledBolus = false }
+            if saving.units != nil { settleBolus() }
             self.saving = nil
             finishedID = selection.id
             reoffer = Selection(
@@ -277,13 +292,14 @@ extension CarbWidget {
 
         /// Records how a claimed save ended, and returns whether it counted. Only the first result does, and only
         /// while no newer claim has been made. It still counts after `appOpened` has cleared an overdue save.
+        /// A certain result settles its bolus even when a newer claim means it is no longer shown.
         @discardableResult mutating func finish(id: String, _ outcome: Outcome) -> Bool {
+            if case .bolusUnknown = outcome {} else if id == bolusClaimID { settleBolus() }
             guard id == lastClaimedID, id != finishedID else { return false }
             finishedID = id
             if case .bolusUnknown = outcome {
                 unsettledBolus = true
-            } else if saving?.units != nil {
-                unsettledBolus = false
+                bolusClaimID = id
             }
             saving = nil
             self.outcome = outcome
@@ -305,11 +321,16 @@ extension CarbWidget {
         }
 
         /// Beta's own screens show what was really logged and given, so opening it settles a bolus that never reported
-        /// back. A save that is still running keeps its claim.
+        /// back. A save that is still running keeps its claim. `Store.appOpened` also waits for a running bolus.
         mutating func appOpened(now: Date) {
             guard !isSaving(at: now) else { return }
             saving = nil
+            settleBolus()
+        }
+
+        private mutating func settleBolus() {
             unsettledBolus = false
+            bolusClaimID = nil
         }
     }
 
@@ -331,6 +352,7 @@ extension CarbWidget.State {
         finishedID = try values.decodeIfPresent(String.self, forKey: .finishedID)
         closedSelectionID = try values.decodeIfPresent(String.self, forKey: .closedSelectionID)
         unsettledBolus = try values.decodeIfPresent(Bool.self, forKey: .unsettledBolus) ?? false
+        bolusClaimID = try values.decodeIfPresent(String.self, forKey: .bolusClaimID)
         reoffer = try values.decodeIfPresent(CarbWidget.Selection.self, forKey: .reoffer)
     }
 }
@@ -431,6 +453,9 @@ extension CarbWidget {
     struct Store {
         private static let appLock = NSLock()
         private static let selectionLock = NSLock()
+        /// Boluses this process is still waiting for the pump to answer. In memory on purpose: if Beta is killed, nothing
+        /// is waiting any more, and opening it must settle what was left. Guarded by `appLock`.
+        private static var runningBoluses = Set<String>()
         private static let snapshotKey = "carbWidget.snapshot"
         private static let stateKey = "carbWidget.state"
         private static let selectionKey = "carbWidget.selection"
@@ -485,6 +510,29 @@ extension CarbWidget {
             state.selection = nil
             write(state, Self.stateKey)
             return result
+        }
+
+        func bolusStarted(id: String) {
+            Self.appLock.lock()
+            defer { Self.appLock.unlock() }
+            Self.runningBoluses.insert(id)
+        }
+
+        func bolusReturned(id: String) {
+            Self.appLock.lock()
+            defer { Self.appLock.unlock() }
+            Self.runningBoluses.remove(id)
+        }
+
+        /// Settles what Beta's own screens now show, but never a bolus the pump may still be about to give.
+        /// Returns whether anything changed.
+        @discardableResult func appOpened(now: Date) -> Bool {
+            update { state in
+                if let id = state.bolusClaimID, Self.runningBoluses.contains(id) { return false }
+                let before = state
+                state.appOpened(now: now)
+                return state != before
+            }
         }
 
         private func read<Value: Decodable>(_ key: String) -> Value? {
