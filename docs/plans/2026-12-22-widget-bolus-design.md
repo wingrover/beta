@@ -7,13 +7,13 @@
 ```
  7.8 ↗  +0.3 mmol/L          4 min ago        7.8 ↗  +0.3 mmol/L          4 min ago
  [ 15 g ] [ 30 g ] [ 45 g ] [ 60 g ]    tap    30 g + 3.1 U
- [ − ]      Choose carbs       [ + ]   ────►   [ Log + bolus 3.1 U ]  [ Carbs only ]
+           Choose carbs                ────►   [ Log + bolus 3.1 U ]  [ Carbs only ]
                                                          │
                           "Logged 30 g at 14:05. Bolus 3.1 U started."
 ```
 
 - **Doing nothing cancels.** The offer lasts 30 seconds from when the dose is ready, then the widget goes back to "Choose carbs".
-- **Changing the amount** with the presets or −/+ drops the old dose and works out a new one.
+- **Tapping another amount** drops the old dose and works out a new one.
 - **Working out the dose has to wake Beta,** so it takes a few seconds. The widget says "Working out dose…", with **Carbs only** already available.
 
 ## Safety rules
@@ -54,5 +54,5 @@ I'd take the dose steps from `quick-meal`, and share one bolus path with the Gar
 
 ## Out of scope
 
-- Editing the dose on the widget (use Beta), fat and protein, the small widget, the Lock Screen.
+- Amounts other than 15/30/45/60 g and editing the dose on the widget (use Beta for both), fat and protein, the small widget, the Lock Screen.
 - Could add: a lower maximum bolus for the widget, a stop button while delivering.
