@@ -31,7 +31,11 @@
 9. **The "Allow Bolusing with Shortcuts" setting must be on.** Off means carbs only, on this widget and on the watch.
 10. **The phone must be unlocked.** There is no Face ID at the moment of dosing (accepted by Ben 2026-12-22: the widget is only on the unlocked Home Screen).
 
-**Expect some refusals.** The recent-bolus check counts the loop's own small boluses. If they add up to 20% or more of the dose in the last 6 minutes, Beta refuses. The widget checks this before offering, so you see "Carbs only: recent bolus" instead of a dose.
+**Expect some refusals.** The recent-bolus check counts the loop's own small boluses. If they add up to 20% or more of the dose in the last 6 minutes, Beta refuses. The widget checks this before offering, so you see "No bolus: recent bolus" instead of a dose.
+
+**After any bolus you give yourself,** there is no offer for about 10 to 15 minutes. One can reach the pump history late, and the calculator would not know about it. Use Beta's own meal screen in that time.
+
+**A dose can start later than 25 seconds after your tap.** Beta stops itself at 25 seconds, but the Dash driver can then wait about 45 more to reach the pod. The widget says "may have gone through, check Beta" while it is unsure.
 
 ## Approaches
 
