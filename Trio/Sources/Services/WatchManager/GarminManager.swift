@@ -72,6 +72,13 @@ final class BaseGarminManager: NSObject, GarminManager, Injectable {
     /// Keeps references to watch apps (both watchface & data field) for each registered device.
     private var watchApps: [IQApp] = []
 
+    /// The Beta Bolus watch app. Must match the `id` in `Garmin/BolusApp/manifest.xml`.
+    static let bolusAppUUID = UUID(uuidString: "5BBB87F4-61AE-475C-9C5A-AE474E10C7EB")!
+
+    /// The Beta Bolus app on each registered device. Kept out of `watchApps` so that
+    /// watch-state broadcasts never reach it.
+    private var bolusApps: [IQApp] = []
+
     /// A set of Combine cancellables for managing the lifecycle of various subscriptions.
     private var cancellables = Set<AnyCancellable>()
 
@@ -189,7 +196,14 @@ final class BaseGarminManager: NSObject, GarminManager, Injectable {
         super.init()
         injectServices(resolver)
 
-        connectIQ?.initialize(withUrlScheme: "Trio", uiOverrideDelegate: self)
+        // The restoration identifier lets iOS relaunch the app in the background when a watch
+        // message arrives after the app was suspended and removed from memory. Keep it stable:
+        // iOS matches it across launches.
+        connectIQ?.initialize(
+            withUrlScheme: "Trio",
+            uiOverrideDelegate: self,
+            stateRestorationIdentifier: "BaseGarminManager.connectIQ"
+        )
 
         restoreDevices()
 
@@ -755,6 +769,7 @@ final class BaseGarminManager: NSObject, GarminManager, Injectable {
     /// - Parameter devices: The devices to register.
     private func registerDevices(_ devices: [IQDevice]) {
         watchApps.removeAll()
+        bolusApps.removeAll()
 
         // Reset broadcast hash so newly registered apps receive data
         // Without this, hash deduplication could skip sending to new apps if data unchanged
@@ -786,6 +801,13 @@ final class BaseGarminManager: NSObject, GarminManager, Injectable {
                 debugGarmin("Garmin: Registered \(appDetailedName(for: datafieldUUID))")
                 watchApps.append(datafieldApp)
                 connectIQ?.register(forAppMessages: datafieldApp, delegate: self)
+            }
+
+            // Always register the bolus app, whatever the watchface and datafield settings
+            if let bolusApp = IQApp(uuid: Self.bolusAppUUID, store: UUID(), device: device) {
+                debugGarmin("Garmin: Registered bolus app")
+                bolusApps.append(bolusApp)
+                connectIQ?.register(forAppMessages: bolusApp, delegate: self)
             }
         }
     }
@@ -987,6 +1009,64 @@ final class BaseGarminManager: NSObject, GarminManager, Injectable {
             }
         )
     }
+
+    // MARK: - Bolus App
+
+    /// Answers a message from the Beta Bolus watch app. Only `status` is supported; it is read-only.
+    /// `readyDevices` is not checked, because a message coming in shows the link is up.
+    private func receivedBolusAppMessage(_ message: Any, from app: IQApp) {
+        guard let request = message as? [String: Any], let type = request["t"] as? String else {
+            debug(.watchManager, "Garmin: Ignoring unreadable message from bolus app")
+            return
+        }
+        guard type == "status" else {
+            debug(.watchManager, "Garmin: Ignoring '\(type)' message from bolus app")
+            return
+        }
+
+        debugGarmin("Garmin: Bolus app asked for status")
+        Task { @MainActor in
+            let status = await self.bolusAppStatus()
+            self.sendMessage(status, to: app, appName: "bolus app")
+        }
+    }
+
+    /// Builds the `status` answer, holding only Int and String values.
+    /// A value we don't have is left out, never replaced with a default.
+    /// - Returns: `bg` in mg/dL, `trend`, `age` in seconds, `iob` in hundredths of a unit,
+    ///   and `mmol` as 1 or 0 for the display units.
+    private func bolusAppStatus() async -> [String: Any] {
+        var status: [String: Any] = ["t": "status", "mmol": units == .mmolL ? 1 : 0]
+
+        if let iob = iobService.currentIOB {
+            let hundredths = Trio.rounded(iob * 100, scale: 0, roundingMode: .plain)
+            status["iob"] = NSDecimalNumber(decimal: hundredths).intValue
+        }
+
+        do {
+            guard let newestID = try await fetchGlucose(limit: 1).first else { return status }
+
+            let context = CoreDataStack.shared.newTaskContext()
+            context.name = "bolusAppStatus"
+            let reading = try await context.perform { () -> (bg: Int, date: Date?, trend: String?)? in
+                guard let glucose = try context.existingObject(with: newestID) as? GlucoseStored else { return nil }
+                return (Int(glucose.glucose), glucose.date, glucose.direction)
+            }
+
+            // Without its date the watch couldn't tell how old the glucose is, so send neither.
+            if let reading, let date = reading.date {
+                status["bg"] = reading.bg
+                status["age"] = Int(Date().timeIntervalSince(date))
+                if let trend = reading.trend {
+                    status["trend"] = trend
+                }
+            }
+        } catch {
+            debug(.watchManager, "Garmin: Error reading glucose for bolus app: \(error)")
+        }
+
+        return status
+    }
 }
 
 // MARK: - Extensions
@@ -1075,6 +1155,12 @@ extension BaseGarminManager: IQUIOverrideDelegate, IQDeviceEventDelegate, IQAppM
             debug(.watchManager, "Garmin: Received message from app with undefined UUID - ignoring")
             return
         }
+
+        if appUUID == Self.bolusAppUUID {
+            receivedBolusAppMessage(message, from: app)
+            return
+        }
+
         let appName = appDisplayName(for: appUUID)
         debugGarmin("Garmin: Received message '\(message)' from \(appName)")
 
