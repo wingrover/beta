@@ -1,4 +1,4 @@
-name: zzz [DO NOT RUN] Automated unit tests
+name: Unit tests (GitHub Mac)
 
 on:
   workflow_dispatch:

@@ -1,6 +1,8 @@
-import CoreData
+#if canImport(CoreData)
+    import CoreData
+    import Swinject
+#endif
 import Foundation
-import Swinject
 import Testing
 
 @testable import Trio
@@ -266,10 +268,6 @@ import Testing
 }
 
 @Suite("Carb widget: app start and storage", .serialized) struct CarbWidgetAppTests {
-    private final class UnsavableContext: NSManagedObjectContext {
-        override func save() throws { throw CocoaError(.persistentStoreSave) }
-    }
-
     @Test("Waiting for the app ends when it is ready, has failed, or takes too long") @MainActor func readiness() async throws {
         await #expect(throws: AppReadiness.NotReadyError.self) {
             try await AppReadiness.waitUntilReady(timeout: 0.2, state: { .starting })
@@ -285,21 +283,28 @@ import Testing
         #expect(checks >= 4)
     }
 
-    @Test("storeCarbs throws when Core Data refuses the save") func storeCarbsReportsFailure() async throws {
-        let stack = try await CoreDataStack.createForTests()
-        let context = UnsavableContext(concurrencyType: .privateQueueConcurrencyType)
-        context.persistentStoreCoordinator = stack.persistentContainer.persistentStoreCoordinator
-        let resolver = Assembler([
-            StorageAssembly(), ServiceAssembly(), APSAssembly(), NetworkAssembly(), UIAssembly(), SecurityAssembly(),
-            TestAssembly(testContext: context)
-        ]).resolver
-        let storage = try #require(resolver.resolve(CarbsStorage.self))
-        await #expect(throws: (any Error).self) {
-            try await storage.storeCarbs([storage.makeCarbEntry(carbs: 30, date: Date())], areFetchedFromRemote: false)
+    // Core Data and app groups exist only on Apple systems, so LinuxTests skips these two.
+    #if canImport(CoreData)
+        private final class UnsavableContext: NSManagedObjectContext {
+            override func save() throws { throw CocoaError(.persistentStoreSave) }
         }
-    }
 
-    @Test("The app has the app group the widget reads from") func appGroup() {
-        #expect(CarbWidget.Store.shared != nil)
-    }
+        @Test("storeCarbs throws when Core Data refuses the save") func storeCarbsReportsFailure() async throws {
+            let stack = try await CoreDataStack.createForTests()
+            let context = UnsavableContext(concurrencyType: .privateQueueConcurrencyType)
+            context.persistentStoreCoordinator = stack.persistentContainer.persistentStoreCoordinator
+            let resolver = Assembler([
+                StorageAssembly(), ServiceAssembly(), APSAssembly(), NetworkAssembly(), UIAssembly(), SecurityAssembly(),
+                TestAssembly(testContext: context)
+            ]).resolver
+            let storage = try #require(resolver.resolve(CarbsStorage.self))
+            await #expect(throws: (any Error).self) {
+                try await storage.storeCarbs([storage.makeCarbEntry(carbs: 30, date: Date())], areFetchedFromRemote: false)
+            }
+        }
+
+        @Test("The app has the app group the widget reads from") func appGroup() {
+            #expect(CarbWidget.Store.shared != nil)
+        }
+    #endif
 }
