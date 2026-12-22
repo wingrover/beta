@@ -59,6 +59,27 @@ extension CarbWidget {
         var maxCarbs: Decimal
         /// The bolus for each preset, worked out ahead by the app. Optional, so a snapshot from an older build decodes.
         var doses: [Int: BolusOffer]?
+        /// When the loop last worked out the figures the doses come from.
+        var determinedAt: Date?
+
+        /// Doses belong to the glucose, loop and settings they came from, so a change in any of them drops the old ones.
+        func keepingDoses(from old: Snapshot?) -> Snapshot {
+            guard var old else { return self }
+            let doses = old.doses
+            old.doses = self.doses
+            guard old == self else { return self }
+            var kept = self
+            kept.doses = doses
+            return kept
+        }
+
+        /// Doses are only read when an amount is tapped, which redraws the widget anyway. iOS limits redraws.
+        func looksDifferent(from old: Snapshot?) -> Bool {
+            guard var old else { return true }
+            old.doses = doses
+            old.determinedAt = determinedAt
+            return old != self
+        }
     }
 
     static func glucoseText(_ mgdL: Int, units: String) -> String {
@@ -72,6 +93,16 @@ extension CarbWidget {
         let isMmol = units == GlucoseUnits.mmolL.rawValue
         let delta = isMmol ? reading.glucose.asMmolL - previous.asMmolL : Decimal(reading.glucose - previous)
         return format(delta, fractionDigits: isMmol ? 1 : 0, signed: true)
+    }
+
+    /// Every decimal the dose has: 3.15 must never be shown as 3.2.
+    static func unitsText(_ units: Decimal, locale: Locale = .current) -> String {
+        let formatter = NumberFormatter()
+        formatter.locale = locale
+        formatter.numberStyle = .decimal
+        formatter.minimumFractionDigits = 0
+        formatter.maximumFractionDigits = max(0, -units.exponent)
+        return formatter.string(from: units as NSDecimalNumber) ?? "\(units)"
     }
 
     static func ageText(of date: Date, at now: Date) -> String {
@@ -108,6 +139,12 @@ extension CarbWidget {
             let age = now.timeIntervalSince(selectedAt)
             return age >= 0 && age < CarbWidget.selectionLifetime
         }
+
+        /// The bolus to show with these carbs, or why there is none.
+        func shownOffer(reading: Reading?, at now: Date) -> BolusOffer {
+            guard let reading, !reading.isStale(at: now) else { return .none(.oldGlucose) }
+            return offer ?? .none(.notReady)
+        }
     }
 
     struct Saving: Codable, Equatable {
@@ -120,6 +157,13 @@ extension CarbWidget {
         func isOverdue(at now: Date) -> Bool {
             let age = now.timeIntervalSince(startedAt)
             return age >= CarbWidget.savingLimit || age < 0
+        }
+
+        var overdueText: String {
+            guard let units else {
+                return String(localized: "\(grams) g may not be logged. Check Beta before adding it again.")
+            }
+            return String(localized: "\(grams) g and \(CarbWidget.unitsText(units)) U may have gone through. Check Beta.")
         }
     }
 
@@ -288,6 +332,92 @@ extension CarbWidget.State {
         closedSelectionID = try values.decodeIfPresent(String.self, forKey: .closedSelectionID)
         unsettledBolus = try values.decodeIfPresent(Bool.self, forKey: .unsettledBolus) ?? false
         reoffer = try values.decodeIfPresent(CarbWidget.Selection.self, forKey: .reoffer)
+    }
+}
+
+// By hand only so that doses are stored as text. See `BolusOffer.StoredUnits`.
+
+extension CarbWidget.Saving {
+    private enum CodingKeys: String, CodingKey {
+        case id
+        case grams
+        case startedAt
+        case units
+    }
+
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        id = try values.decode(String.self, forKey: .id)
+        grams = try values.decode(Int.self, forKey: .grams)
+        startedAt = try values.decode(Date.self, forKey: .startedAt)
+        units = try values.decodeIfPresent(BolusOffer.StoredUnits.self, forKey: .units)?.value
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var values = encoder.container(keyedBy: CodingKeys.self)
+        try values.encode(id, forKey: .id)
+        try values.encode(grams, forKey: .grams)
+        try values.encode(startedAt, forKey: .startedAt)
+        try values.encodeIfPresent(units.map(BolusOffer.StoredUnits.init(value:)), forKey: .units)
+    }
+}
+
+extension CarbWidget.Outcome {
+    private enum CodingKeys: String, CodingKey {
+        case logged
+        case failed
+        case bolused
+        case bolusNotGiven
+        case bolusUnknown
+    }
+
+    private enum DetailKeys: String, CodingKey {
+        case grams
+        case units
+        case message
+        case reason
+        case at
+    }
+
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        guard let kind = values.allKeys.first else {
+            throw DecodingError.dataCorrupted(.init(codingPath: decoder.codingPath, debugDescription: "No outcome"))
+        }
+        let details = try values.nestedContainer(keyedBy: DetailKeys.self, forKey: kind)
+        let date = try details.decode(Date.self, forKey: .at)
+        func grams() throws -> Int { try details.decode(Int.self, forKey: .grams) }
+        func units() throws -> Decimal { try details.decode(BolusOffer.StoredUnits.self, forKey: .units).value }
+        switch kind {
+        case .logged: self = .logged(grams: try grams(), at: date)
+        case .failed: self = .failed(message: try details.decode(String.self, forKey: .message), at: date)
+        case .bolused: self = .bolused(grams: try grams(), units: try units(), at: date)
+        case .bolusNotGiven:
+            self = .bolusNotGiven(grams: try grams(), reason: try details.decode(String.self, forKey: .reason), at: date)
+        case .bolusUnknown: self = .bolusUnknown(grams: try grams(), units: try units(), at: date)
+        }
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var values = encoder.container(keyedBy: CodingKeys.self)
+        func write(_ kind: CodingKeys, grams: Int? = nil, units: Decimal? = nil) throws -> KeyedEncodingContainer<DetailKeys> {
+            var details = values.nestedContainer(keyedBy: DetailKeys.self, forKey: kind)
+            try details.encodeIfPresent(grams, forKey: .grams)
+            try details.encodeIfPresent(units.map(BolusOffer.StoredUnits.init(value:)), forKey: .units)
+            try details.encode(date, forKey: .at)
+            return details
+        }
+        switch self {
+        case let .logged(grams, _): _ = try write(.logged, grams: grams)
+        case let .failed(message, _):
+            var details = try write(.failed)
+            try details.encode(message, forKey: .message)
+        case let .bolused(grams, units, _): _ = try write(.bolused, grams: grams, units: units)
+        case let .bolusNotGiven(grams, reason, _):
+            var details = try write(.bolusNotGiven, grams: grams)
+            try details.encode(reason, forKey: .reason)
+        case let .bolusUnknown(grams, units, _): _ = try write(.bolusUnknown, grams: grams, units: units)
+        }
     }
 }
 

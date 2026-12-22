@@ -151,16 +151,20 @@ struct CarbWidgetView: View {
     /// One thing at a time: the amount to confirm, a save in progress, or what happened last.
     @ViewBuilder private var status: some View {
         if let selection {
-            Button(intent: LogWidgetCarbsIntent(selectionID: selection.id)) {
-                Text("Log \(selection.grams) g").font(.headline).frame(maxWidth: .infinity, maxHeight: .infinity)
-            }
-            .buttonStyle(.borderedProminent)
-            .tint(.green)
+            confirmation(selection)
         } else if let saving = entry.state.saving {
             if isSaving {
-                Text("Saving \(saving.grams) g…").font(.subheadline).foregroundStyle(.secondary)
+                Group {
+                    if let units = saving.units {
+                        Text("Saving \(saving.grams) g, then bolus \(CarbWidget.unitsText(units)) U…")
+                    } else {
+                        Text("Saving \(saving.grams) g…")
+                    }
+                }
+                .font(.subheadline).foregroundStyle(.secondary)
+                .lineLimit(1).minimumScaleFactor(0.7)
             } else {
-                warning(String(localized: "\(saving.grams) g may not be logged. Check Beta before adding it again."))
+                warning(saving.overdueText)
             }
         } else if let outcome = entry.state.outcome, entry.date.timeIntervalSince(outcome.date) < CarbWidget.outcomeLifetime {
             switch outcome {
@@ -172,17 +176,71 @@ struct CarbWidgetView: View {
                     .lineLimit(1).minimumScaleFactor(0.7)
             case let .failed(message, _):
                 warning(message)
-            case let .bolused(grams, units, _):
-                Text("Logged \(grams) g. Bolus \(units.formatted()) U started.")
+            case let .bolused(grams, units, date):
+                let time = date.formatted(date: .omitted, time: .shortened)
+                Text("Logged \(grams) g at \(time). Bolus \(CarbWidget.unitsText(units)) U started.")
                     .font(.subheadline.weight(.semibold)).foregroundStyle(.green)
-                    .lineLimit(1).minimumScaleFactor(0.7)
+                    .multilineTextAlignment(.center).lineLimit(2).minimumScaleFactor(0.7)
             case let .bolusNotGiven(grams, reason, _):
                 warning(String(localized: "Logged \(grams) g. Bolus NOT given: \(reason)"))
             case let .bolusUnknown(grams, units, _):
-                warning(String(localized: "Logged \(grams) g. Bolus \(units.formatted()) U not confirmed. Check Beta."))
+                warning(String(localized: "Logged \(grams) g. Bolus \(CarbWidget.unitsText(units)) U not confirmed. Check Beta."))
             }
         } else {
             Text("Choose carbs").font(.subheadline).foregroundStyle(.secondary)
+        }
+    }
+
+    /// Only a button that gives insulin is filled green. Logging only carbs is blue, so the two can't be mixed up.
+    @ViewBuilder private func confirmation(_ selection: CarbWidget.Selection) -> some View {
+        switch selection.shownOffer(reading: reading, at: entry.date) {
+        case let .dose(units):
+            let dose = CarbWidget.unitsText(units)
+            GeometryReader { space in
+                HStack(spacing: 6) {
+                    Button(intent: LogWidgetCarbsIntent(selectionID: selection.id, withBolus: true)) {
+                        VStack(spacing: 0) {
+                            if selection.doseChanged == true { Text("Dose changed").font(.caption2) }
+                            Text("Log \(selection.grams) g + bolus \(dose) U").font(.subheadline.bold())
+                        }
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.75)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(.green)
+                    .frame(width: max(0, space.size.width - 6) * 2 / 3)
+                    .accessibilityLabel(
+                        selection.doseChanged == true
+                            ? Text("Dose changed. Log \(selection.grams) grams and give a bolus of \(dose) units")
+                            : Text("Log \(selection.grams) grams and give a bolus of \(dose) units")
+                    )
+
+                    Button(intent: LogWidgetCarbsIntent(selectionID: selection.id, withBolus: false)) {
+                        Text("Carbs only")
+                            .font(.caption.weight(.semibold))
+                            .lineLimit(2)
+                            .minimumScaleFactor(0.75)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    }
+                    .buttonStyle(.bordered)
+                    .tint(.blue)
+                    .accessibilityLabel(Text("Log \(selection.grams) grams only, no bolus"))
+                }
+            }
+        case let .none(reason):
+            Button(intent: LogWidgetCarbsIntent(selectionID: selection.id, withBolus: false)) {
+                VStack(spacing: 0) {
+                    Text("Log \(selection.grams) g").font(.subheadline.bold())
+                    Text("No bolus: \(reason.text)").font(.caption2)
+                }
+                .lineLimit(1)
+                .minimumScaleFactor(0.75)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+            .buttonStyle(.borderedProminent)
+            .tint(.blue)
+            .accessibilityLabel(Text("Log \(selection.grams) grams. No bolus: \(reason.text)"))
         }
     }
 

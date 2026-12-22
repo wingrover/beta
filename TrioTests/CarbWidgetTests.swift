@@ -155,7 +155,7 @@ import Testing
                 if let saveError { throw saveError }
                 await saves.add(grams, date)
             },
-            bolus: { _, _ in Issue.record("Carbs only must never bolus") }
+            bolus: { _, _, _ in Issue.record("Carbs only must never bolus") }
         )
     }
 

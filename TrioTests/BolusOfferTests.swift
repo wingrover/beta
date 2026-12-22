@@ -4,8 +4,10 @@ import Testing
 @testable import Trio
 
 private let allReasons: [BolusOffer.Reason] = [
-    .off, .oldGlucose, .noLoop, .noData, .pumpBusy, .recentBolus, .maxIOB, .maxBolus, .notNeeded
+    .off, .oldGlucose, .noLoop, .noData, .pumpBusy, .recentBolus, .maxIOB, .maxBolus, .notNeeded, .notReady
 ]
+
+private let trickyDoses = ["0.05", "2.9", "3.1", "3.15", "30"]
 
 @Suite("Bolus offer: deciding") struct BolusOfferDecideTests {
     private let now = Date(timeIntervalSince1970: 1_800_000_000)
@@ -82,6 +84,158 @@ private let allReasons: [BolusOffer.Reason] = [
         for (index, reason) in allReasons.enumerated() { doses[-index - 1] = BolusOffer.none(reason) }
         let decoded = try JSONDecoder().decode([Int: BolusOffer].self, from: JSONEncoder().encode(doses))
         #expect(decoded == doses)
+    }
+
+    // As a JSON number, some iOS versions read a dose back through Double and change its last digits.
+    @Test("Every stored dose is written as plain text", arguments: trickyDoses) func storedAsText(text: String) throws {
+        let units = try #require(Decimal(string: text))
+        let now = Date(timeIntervalSinceReferenceDate: 0)
+        func json(_ value: some Encodable) throws -> String {
+            String(decoding: try JSONEncoder().encode(value), as: UTF8.self)
+        }
+        let offer = BolusOffer.dose(units)
+        let saving = CarbWidget.Saving(id: "a", grams: 30, startedAt: now, units: units)
+        let outcomes = [
+            CarbWidget.Outcome.bolused(grams: 30, units: units, at: now), .bolusUnknown(grams: 30, units: units, at: now)
+        ]
+        #expect(try json(offer) == "{\"dose\":\"\(text)\"}")
+        #expect(try json(saving).contains("\"units\":\"\(text)\""))
+        for outcome in outcomes {
+            #expect(try json(outcome).contains("\"units\":\"\(text)\""))
+            #expect(try JSONDecoder().decode(CarbWidget.Outcome.self, from: JSONEncoder().encode(outcome)) == outcome)
+        }
+        #expect(try JSONDecoder().decode(BolusOffer.self, from: JSONEncoder().encode(offer)) == offer)
+        #expect(try JSONDecoder().decode(CarbWidget.Saving.self, from: JSONEncoder().encode(saving)) == saving)
+    }
+
+    @Test("A stored dose that is not a plain number is refused, not guessed at", arguments: ["3,15", "3.1x", "", "NaN", "03.1"])
+    func damagedDose(text: String) {
+        #expect(throws: (any Error).self) {
+            try JSONDecoder().decode(BolusOffer.self, from: Data("{\"dose\":\"\(text)\"}".utf8))
+        }
+    }
+
+    @Test("Only the noise from Double is removed from a dose") func cleaned() throws {
+        #expect(BolusOffer.cleaned(try #require(Decimal(string: "3.1499999999999995904"))) == Decimal(string: "3.15"))
+        #expect(BolusOffer.cleaned(try #require(Decimal(string: "0.0500000000000000027"))) == Decimal(string: "0.05"))
+        for text in trickyDoses + ["0.025", "1.375"] {
+            let units = try #require(Decimal(string: text))
+            #expect(BolusOffer.cleaned(units) == units)
+        }
+    }
+
+    @Test("Only a dose the pump delivers exactly may be sent") func deliverable() throws {
+        // As the pump drivers do it: the largest supported volume not above the request.
+        func pump(_ units: Double) -> Double { (1 ... 600).map { Double($0) / 20 }.last { $0 <= units } ?? 0 }
+        for text in trickyDoses {
+            #expect(BolusOffer.deliverable(try #require(Decimal(string: text)), rounding: pump) == Double(text))
+        }
+        for text in ["3.12", "0.01", "0", "-1", "31"] {
+            #expect(BolusOffer.deliverable(try #require(Decimal(string: text)), rounding: pump) == nil)
+        }
+    }
+}
+
+@Suite("Bolus offer: insulin the calculator has not counted") struct BolusOfferMissedBolusTests {
+    private let determined = Date(timeIntervalSince1970: 1_800_000_000)
+
+    private func missed(_ seconds: TimeInterval, isSMB: Bool, now: TimeInterval) -> Bool {
+        let bolus = BolusOffer.PastBolus(date: determined.addingTimeInterval(seconds), isSMB: isSMB)
+        return BolusOffer.hasMissedBolus(
+            [bolus], determinedAt: determined, weighedSince: determined.addingTimeInterval(now - 360)
+        )
+    }
+
+    // The loop works out insulin on board, then gives its small bolus. Refusing that would refuse after most loops.
+    @Test("The loop's own small bolus is left to the recent-bolus check while that still counts it") func smb() {
+        #expect(!missed(10, isSMB: true, now: 60))
+        #expect(!missed(10, isSMB: true, now: 369))
+        #expect(missed(10, isSMB: true, now: 370), "If later loops fail, nothing else would count it")
+    }
+
+    @Test("Any other bolus since the calculator's figures is missed, however small or old") func manual() {
+        #expect(missed(10, isSMB: false, now: 60))
+        #expect(missed(10, isSMB: false, now: 800))
+    }
+
+    @Test("A bolus just before the figures may not have reached them yet") func margin() {
+        #expect(missed(-59, isSMB: false, now: 60))
+        #expect(!missed(-60, isSMB: false, now: 60))
+        #expect(!missed(-290, isSMB: true, now: 100), "The last loop's small bolus is counted")
+    }
+
+    @Test("No boluses, none missed") func none() {
+        #expect(!BolusOffer.hasMissedBolus([], determinedAt: determined, weighedSince: determined))
+    }
+}
+
+@Suite("Bolus offer: what the pump call means") struct BolusResultTests {
+    @Test("Only Beta's own refusal, before the pump is asked, is certainly not given") func enactResults() {
+        // The exact text APSManager.enactBolus gives when it refuses.
+        let refusal = String(localized: "Error! Failed to enact bolus.", comment: "Error message for enacting a bolus")
+        #expect(BolusResult(enacted: true, message: "Bolus enacted successfully.") == .started)
+        #expect(BolusResult(enacted: false, message: refusal) == .notGiven(reason: BolusOffer.Reason.pumpBusy.text))
+        #expect(BolusResult(enacted: false, message: "Error! Bolus failed with error: comms lost") == .unknown)
+        #expect(BolusResult(enacted: false, message: "") == .unknown)
+    }
+}
+
+@Suite("Carb widget: doses in the snapshot") struct CarbWidgetSnapshotDoseTests {
+    private let now = Date(timeIntervalSince1970: 1_800_000_000)
+
+    private func snapshot(_ glucose: Int, loop: TimeInterval = 0, doses: [Int: BolusOffer]? = nil) -> CarbWidget.Snapshot {
+        CarbWidget.Snapshot(
+            reading: CarbWidget.Reading(glucose: glucose, date: now, trend: nil, previous: nil),
+            units: "mg/dL", high: 180, low: 70, target: 100, colorScheme: "staticColor", maxCarbs: 250,
+            doses: doses, determinedAt: now.addingTimeInterval(loop)
+        )
+    }
+
+    @Test("Doses are dropped with the glucose, loop or settings they came from") func dropped() {
+        let old = snapshot(100, doses: [30: .dose(3.1)])
+        #expect(snapshot(100).keepingDoses(from: old) == old)
+        #expect(snapshot(110).keepingDoses(from: old).doses == nil)
+        #expect(snapshot(100, loop: 300).keepingDoses(from: old).doses == nil)
+        var newLimit = snapshot(100)
+        newLimit.maxCarbs = 40
+        #expect(newLimit.keepingDoses(from: old).doses == nil)
+        #expect(snapshot(100).keepingDoses(from: nil).doses == nil)
+    }
+
+    @Test("The widget is redrawn for what it draws, not for doses waiting to be chosen") func redraw() {
+        let old = snapshot(100, doses: [30: .dose(3.1)])
+        #expect(!snapshot(100, loop: 300, doses: [30: .dose(2.9)]).looksDifferent(from: old))
+        #expect(snapshot(110).looksDifferent(from: old))
+        #expect(snapshot(100).looksDifferent(from: nil))
+    }
+
+    @Test("A choice shows its dose, or why there is none") func shownOffer() {
+        func shown(_ offer: BolusOffer?, age: TimeInterval) -> BolusOffer {
+            CarbWidget.Selection(id: "a", grams: 30, selectedAt: now, offer: offer)
+                .shownOffer(reading: snapshot(100).reading, at: now.addingTimeInterval(age))
+        }
+        #expect(shown(.dose(3.1), age: 0) == .dose(3.1))
+        #expect(shown(.dose(3.1), age: 601) == BolusOffer.none(.oldGlucose))
+        #expect(shown(BolusOffer.none(.maxIOB), age: 0) == BolusOffer.none(.maxIOB))
+        #expect(shown(nil, age: 0) == BolusOffer.none(.notReady))
+        let unread = CarbWidget.Selection(id: "a", grams: 30, selectedAt: now, offer: .dose(3.1))
+        #expect(unread.shownOffer(reading: nil, at: now) == BolusOffer.none(.oldGlucose))
+    }
+
+    @Test("Units show every decimal, in the user's format") func unitsText() throws {
+        for text in trickyDoses + ["0.025", "1.375"] {
+            let units = try #require(Decimal(string: text))
+            #expect(CarbWidget.unitsText(units, locale: Locale(identifier: "en_US")) == text)
+            let comma = text.replacingOccurrences(of: ".", with: ",")
+            #expect(CarbWidget.unitsText(units, locale: Locale(identifier: "de_DE")) == comma)
+        }
+    }
+
+    @Test("A save that never reported back names the units too") func overdueText() {
+        var saving = CarbWidget.Saving(id: "a", grams: 30, startedAt: now)
+        #expect(saving.overdueText.contains("30 g") && !saving.overdueText.contains("U"))
+        saving.units = 3
+        #expect(saving.overdueText.contains("30 g") && saving.overdueText.contains("3 U"))
     }
 }
 
@@ -305,6 +459,7 @@ private let allReasons: [BolusOffer.Reason] = [
         ready: @escaping () async throws -> Void = {},
         duringDose: @escaping () -> Void = {},
         duringSave: @escaping () throws -> Void = {},
+        beforePump: @escaping () -> Void = {},
         bolus: @escaping (@escaping (BolusResult) -> Void) async -> Void = { $0(.started) }
     ) -> CarbWidgetLogger {
         CarbWidgetLogger(
@@ -320,7 +475,9 @@ private let allReasons: [BolusOffer.Reason] = [
                 recorder.call("saveCarbs")
                 try duringSave()
             },
-            bolus: { [recorder] units, report in
+            bolus: { [recorder] units, mayStart, report in
+                beforePump()
+                guard mayStart() else { return report(.tooLate) }
                 recorder.call("bolus")
                 recorder.deliver(units)
                 await bolus(report)
@@ -438,6 +595,17 @@ private let allReasons: [BolusOffer.Reason] = [
             .log(selectionID: id, withBolus: true, tappedAt: recorder.now)
         #expect(recorder.calls == ["dose", "saveCarbs"])
         #expect(notGivenReason != nil)
+        #expect(!store.state.unsettledBolus)
+    }
+
+    @Test("Time lost after the last check here is caught just before the pump is asked", arguments: [24.9, 25, 300])
+    func lateAtThePump(delay: TimeInterval) async throws {
+        let id = try choose()
+        await logger(beforePump: { [recorder] in recorder.advance(delay) })
+            .log(selectionID: id, withBolus: true, tappedAt: recorder.now)
+        let inTime = delay < 25
+        #expect(recorder.calls == ["dose", "saveCarbs"] + (inTime ? ["bolus"] : []))
+        #expect((notGivenReason == "Beta took too long") == !inTime)
         #expect(!store.state.unsettledBolus)
     }
 

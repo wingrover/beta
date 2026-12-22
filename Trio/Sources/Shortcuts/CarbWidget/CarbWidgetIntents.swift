@@ -23,7 +23,10 @@ import WidgetKit
 
     func perform() async throws -> some IntentResult {
         if let store = CarbWidget.Store.shared {
-            store.choose { $0.select(grams, offer: nil, maxCarbs: store.snapshot?.maxCarbs, now: Date()) }
+            let snapshot = store.snapshot
+            store.choose {
+                $0.select(grams, offer: snapshot?.doses?[grams], maxCarbs: snapshot?.maxCarbs, now: Date())
+            }
         }
         return .result()
     }
@@ -35,9 +38,14 @@ import WidgetKit
     static var authenticationPolicy: IntentAuthenticationPolicy = .requiresLocalDeviceAuthentication
 
     @Parameter(title: "Selection") var selectionID: String
+    /// False unless the button showed a dose, so a button without this value can only log carbs.
+    @Parameter(title: "With bolus", default: false) var withBolus: Bool
 
     init() {}
-    init(selectionID: String) { self.selectionID = selectionID }
+    init(selectionID: String, withBolus: Bool) {
+        self.selectionID = selectionID
+        self.withBolus = withBolus
+    }
 
     func perform() async throws -> some IntentResult {
         #if !WIDGET_EXTENSION
@@ -45,7 +53,7 @@ import WidgetKit
             let tappedAt = Date()
             if let store = CarbWidget.Store.shared {
                 await CarbWidgetLogger.live(store: store)
-                    .log(selectionID: selectionID, withBolus: false, tappedAt: tappedAt)
+                    .log(selectionID: selectionID, withBolus: withBolus, tappedAt: tappedAt)
             }
         #endif
         return .result()

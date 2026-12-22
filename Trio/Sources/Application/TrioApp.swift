@@ -3,6 +3,7 @@ import CoreData
 import Foundation
 import SwiftUI
 import Swinject
+import WidgetKit
 
 extension Notification.Name {
     static let initializationCompleted = Notification.Name("initializationCompleted")
@@ -423,6 +424,7 @@ extension Notification.Name {
                 if initState.complete {
                     performCleanupIfNecessary()
                 }
+                settleCarbWidget()
             }
         }
     }
@@ -437,6 +439,17 @@ extension Notification.Name {
         }
 
         developmentBranchAlerter.alertIfNeeded()
+    }
+
+    /// Beta's own screens show what was really logged and given, so the carb widget may offer boluses again.
+    private func settleCarbWidget() {
+        guard let store = CarbWidget.Store.shared else { return }
+        let changed = store.update { state in
+            let before = state
+            state.appOpened(now: Date())
+            return state != before
+        }
+        if changed { WidgetCenter.shared.reloadTimelines(ofKind: CarbWidget.kind) }
     }
 
     func configureTabBarAppearance() {

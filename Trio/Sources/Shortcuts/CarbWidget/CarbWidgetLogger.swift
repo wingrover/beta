@@ -10,7 +10,8 @@ struct CarbWidgetLogger {
     let dose: (_ grams: Int) async -> BolusOffer
     let save: (_ grams: Int, _ date: Date) async throws -> Void
     /// Asks the pump for a bolus, once. Reports as soon as the pump answers, which can be long before it returns.
-    let bolus: (_ units: Decimal, _ report: @escaping (BolusResult) -> Void) async -> Void
+    /// `mayStart` must be called immediately before the pump command, with nothing awaited in between.
+    let bolus: (_ units: Decimal, _ mayStart: () -> Bool, _ report: @escaping (BolusResult) -> Void) async -> Void
     var reloadWidget: () -> Void = {}
     var currentDate: () -> Date = { Date() }
 
@@ -74,20 +75,17 @@ struct CarbWidgetLogger {
         guard let units else { return finish(selection, .logged(grams: grams, at: tappedAt)) }
 
         // Checked again, because the app can be suspended during the save too. A late bolus is never given.
-        guard store.state.maySave(id: selection.id, now: currentDate()) else {
-            return finish(
-                selection,
-                .bolusNotGiven(grams: grams, reason: String(localized: "Beta took too long"), at: currentDate())
-            )
-        }
-
-        await bolus(units) { result in
+        // The same check is handed on, to be made again at the last moment before the pump command.
+        let mayStart = { store.state.maySave(id: selection.id, now: currentDate()) }
+        let report = { (result: BolusResult) in
             switch result {
             case .started: finish(selection, .bolused(grams: grams, units: units, at: currentDate()))
             case let .notGiven(reason): finish(selection, .bolusNotGiven(grams: grams, reason: reason, at: currentDate()))
             case .unknown: finish(selection, .bolusUnknown(grams: grams, units: units, at: currentDate()))
             }
         }
+        guard mayStart() else { return report(.tooLate) }
+        await bolus(units, mayStart, report)
         // Ignored if a result was reported. Without one, the pump may or may not have the command.
         finish(selection, .bolusUnknown(grams: grams, units: units, at: currentDate()))
     }
@@ -113,12 +111,13 @@ extension CarbWidgetLogger {
             waitUntilReady: { try await AppReadiness.waitUntilReady() },
             // Resolved only once the app is ready: building the services while Core Data loads can crash.
             maxCarbs: { await TrioApp.resolver.resolve(SettingsManager.self)!.settings.maxCarbs },
-            // Not wired to the pump yet, so no bolus can be offered or given.
-            dose: { _ in BolusOffer.none(.off) },
+            dose: { grams in await TrioApp.resolver.resolve(BolusOfferService.self)!.offer(grams: grams) },
             save: { grams, date in
                 _ = try await CarbPresetIntentRequest().addCarbs(grams, 0, 0, date, "Via Widget", false)
             },
-            bolus: { _, report in report(.notGiven(reason: BolusOffer.Reason.off.text)) },
+            bolus: { units, mayStart, report in
+                await TrioApp.resolver.resolve(BolusOfferService.self)!.bolus(units, mayStart: mayStart, report: report)
+            },
             reloadWidget: { WidgetCenter.shared.reloadTimelines(ofKind: CarbWidget.kind) }
         )
     }

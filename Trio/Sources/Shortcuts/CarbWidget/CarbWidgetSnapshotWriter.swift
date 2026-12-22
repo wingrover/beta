@@ -4,22 +4,30 @@ import Foundation
 import Swinject
 import WidgetKit
 
-/// Shares the latest glucose with the carb widget through the app group, on every glucose or settings change.
+/// Shares the latest glucose, and the bolus for each preset, with the carb widget through the app group, whenever
+/// something they depend on changes. It only reads Core Data, so writing a snapshot cannot set itself off again.
 /// Independent of LiveActivityManager, so the widget works with Live Activities off and before the first loop.
 final class CarbWidgetSnapshotWriter: Injectable, SettingsObserver {
     @Injected() private var settingsManager: SettingsManager!
     @Injected() private var broadcaster: Broadcaster!
 
+    /// Everything a dose is worked out from, apart from settings.
+    private static let watchedEntities: Set<String> = [
+        "GlucoseStored", "OrefDetermination", "PumpEventStored", "BolusStored", "CarbEntryStored"
+    ]
+
     private let queue = DispatchQueue(label: "CarbWidgetSnapshotWriter.queue", qos: .userInitiated)
     private var subscriptions = Set<AnyCancellable>()
     @MainActor private var refreshTask: Task<Void, Never>?
+    /// Compared with instead of the stored copy, whose decimals some iOS versions read back slightly changed.
+    @MainActor private var written: CarbWidget.Snapshot?
 
     init(resolver: Resolver) {
         injectServices(resolver)
         broadcaster.register(SettingsObserver.self, observer: self)
         CoreDataStack.shared.entityChangePublisher
             .receive(on: queue)
-            .filteredByEntityName("GlucoseStored")
+            .filter { ids in ids.contains { Self.watchedEntities.contains($0.entity.name ?? "") } }
             .sink { [weak self] _ in self?.refresh() }
             .store(in: &subscriptions)
         refresh()
@@ -33,36 +41,67 @@ final class CarbWidgetSnapshotWriter: Injectable, SettingsObserver {
         Task { @MainActor in
             // Newest request wins, so an older fetch can never overwrite a newer one.
             refreshTask?.cancel()
-            refreshTask = Task { @MainActor in await self.writeSnapshot() }
+            refreshTask = Task { @MainActor in
+                guard let store = CarbWidget.Store.shared else {
+                    debug(.service, "\(DebuggingIdentifiers.failed) Carb widget: no app group, snapshot not written")
+                    return
+                }
+                guard await self.writeGlucose(to: store) else { return }
+                do {
+                    // A loop saves several times in a row. Doses are worked out once it has been quiet for a second.
+                    try await Task.sleep(for: .seconds(1))
+                    // The writer starts before the app is ready, and the calculator must not.
+                    try await AppReadiness.waitUntilReady()
+                } catch { return }
+                await self.writeDoses(to: store)
+            }
         }
     }
 
-    @MainActor private func writeSnapshot() async {
-        guard let store = CarbWidget.Store.shared else {
-            debug(.service, "\(DebuggingIdentifiers.failed) Carb widget: no app group, snapshot not written")
-            return
-        }
+    /// Glucose never waits for doses. Doses from before a new reading or loop are removed in the same write.
+    @MainActor private func writeGlucose(to store: CarbWidget.Store) async -> Bool {
         do {
             let reading = try await latestReading()
-            let target = try await currentTarget()
-            guard !Task.isCancelled else { return }
+            let loop = try await latestLoop()
+            guard !Task.isCancelled else { return false }
             let settings = settingsManager.settings
             let snapshot = CarbWidget.Snapshot(
                 reading: reading,
                 units: settings.units.rawValue,
                 high: settings.high,
                 low: settings.low,
-                target: target ?? 100,
+                target: loop.target ?? 100,
                 colorScheme: settings.glucoseColorScheme.rawValue,
-                maxCarbs: settings.maxCarbs
+                maxCarbs: settings.maxCarbs,
+                determinedAt: loop.date
             )
-            guard store.snapshot != snapshot else { return }
-            store.snapshot = snapshot
-            WidgetCenter.shared.reloadTimelines(ofKind: CarbWidget.kind)
+            let old = written ?? store.snapshot
+            let new = snapshot.keepingDoses(from: old)
+            guard new != old else { return true }
+            store.snapshot = new
+            written = new
+            if new.looksDifferent(from: old) { WidgetCenter.shared.reloadTimelines(ofKind: CarbWidget.kind) }
+            return true
         } catch {
             // The old snapshot stays and greys itself out once it is 10 minutes old.
             debug(.service, "\(DebuggingIdentifiers.failed) Carb widget: could not read glucose: \(error)")
+            return false
         }
+    }
+
+    /// The widget isn't redrawn: it reads a dose only when an amount is tapped, and iOS redraws it then.
+    @MainActor private func writeDoses(to store: CarbWidget.Store) async {
+        let service = TrioApp.resolver.resolve(BolusOfferService.self)!
+        var doses: [Int: BolusOffer] = [:]
+        for grams in CarbWidget.presets {
+            guard !Task.isCancelled else { return }
+            doses[grams] = await service.offer(grams: grams)
+        }
+        // A cancelled task's doses may come from before the glucose now in the snapshot.
+        guard !Task.isCancelled, var snapshot = written ?? store.snapshot, snapshot.doses != doses else { return }
+        snapshot.doses = doses
+        store.snapshot = snapshot
+        written = snapshot
     }
 
     private func latestReading() async throws -> CarbWidget.Reading? {
@@ -87,10 +126,10 @@ final class CarbWidgetSnapshotWriter: Injectable, SettingsObserver {
         }
     }
 
-    /// The target the last loop used, for the dynamic colour scheme.
-    private func currentTarget() async throws -> Decimal? {
+    /// The target the last loop used, for the dynamic colour scheme, and when it ran.
+    private func latestLoop() async throws -> (target: Decimal?, date: Date?) {
         let context = CoreDataStack.shared.newTaskContext()
-        context.name = "carbWidgetCurrentTarget"
+        context.name = "carbWidgetLatestLoop"
         let results = try await CoreDataStack.shared.fetchEntitiesAsync(
             ofType: OrefDetermination.self,
             onContext: context,
@@ -100,7 +139,8 @@ final class CarbWidgetSnapshotWriter: Injectable, SettingsObserver {
             fetchLimit: 1
         )
         return await context.perform {
-            (results as? [OrefDetermination])?.first?.currentTarget?.decimalValue
+            let latest = (results as? [OrefDetermination])?.first
+            return (target: latest?.currentTarget?.decimalValue, date: latest?.deliverAt)
         }
     }
 }

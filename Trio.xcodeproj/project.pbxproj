@@ -414,6 +414,7 @@
 		C164AFAD92480C5EAE02FBDE /* AppReadiness.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7044733EF162F6CB92C6601E /* AppReadiness.swift */; };
 		48B94F200B5732F1DE93C90B /* CarbWidget.swift in Sources */ = {isa = PBXBuildFile; fileRef = D682221BAFB51FAB61E621DF /* CarbWidget.swift */; };
 		A21ADF94A335C5465077C4C9 /* CarbWidget.swift in Sources */ = {isa = PBXBuildFile; fileRef = D682221BAFB51FAB61E621DF /* CarbWidget.swift */; };
+		7C4E19D3A85B2F06E1D94B3A /* BolusOfferLive.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A9D03E7C1F84B62D70E8C15 /* BolusOfferLive.swift */; };
 		98861B1BE32F7A772BBF1437 /* BolusOffer.swift in Sources */ = {isa = PBXBuildFile; fileRef = C262DD35699AF3D77FF1BFA2 /* BolusOffer.swift */; };
 		41BACA5FB7CAF8B8D640DDF5 /* BolusOffer.swift in Sources */ = {isa = PBXBuildFile; fileRef = C262DD35699AF3D77FF1BFA2 /* BolusOffer.swift */; };
 		B1C0FE0400FFBED7C98364FC /* BolusOfferTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4BF207D9E2F81ACD0706181C /* BolusOfferTests.swift */; };
@@ -1503,6 +1504,7 @@
 		7044733EF162F6CB92C6601E /* AppReadiness.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppReadiness.swift; sourceTree = "<group>"; };
 		D682221BAFB51FAB61E621DF /* CarbWidget.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CarbWidget.swift; sourceTree = "<group>"; };
 		C262DD35699AF3D77FF1BFA2 /* BolusOffer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BolusOffer.swift; sourceTree = "<group>"; };
+		5A9D03E7C1F84B62D70E8C15 /* BolusOfferLive.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BolusOfferLive.swift; sourceTree = "<group>"; };
 		4BF207D9E2F81ACD0706181C /* BolusOfferTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BolusOfferTests.swift; sourceTree = "<group>"; };
 		71D44AAA2CA5F5EA0036EE9E /* AlertPermissionsChecker.swift */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.swift; path = AlertPermissionsChecker.swift; sourceTree = "<group>"; };
 		79BDA519C9B890FD9A5DFCF3 /* ISFEditorDataFlow.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = ISFEditorDataFlow.swift; sourceTree = "<group>"; };
@@ -3622,6 +3624,7 @@
 			children = (
 				B015AFE12E500000000D7351 /* BolusSafetyValidator.swift */,
 				C262DD35699AF3D77FF1BFA2 /* BolusOffer.swift */,
+				5A9D03E7C1F84B62D70E8C15 /* BolusOfferLive.swift */,
 			);
 			path = BolusSafety;
 			sourceTree = "<group>";
@@ -5878,6 +5881,7 @@
 				C164AFAD92480C5EAE02FBDE /* AppReadiness.swift in Sources */,
 				A21ADF94A335C5465077C4C9 /* CarbWidget.swift in Sources */,
 				98861B1BE32F7A772BBF1437 /* BolusOffer.swift in Sources */,
+				7C4E19D3A85B2F06E1D94B3A /* BolusOfferLive.swift in Sources */,
 				195D80B92AF697F700D25097 /* DynamicSettingsProvider.swift in Sources */,
 				DD3F1F832D9DC78800DCE7B3 /* UnitSelectionStepView.swift in Sources */,
 				DD09D47D2C5986DA003FEA5D /* CalendarEventSettingsProvider.swift in Sources */,
