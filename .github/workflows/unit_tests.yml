@@ -2,6 +2,12 @@ name: Unit tests (GitHub Mac)
 
 on:
   workflow_dispatch:
+    inputs:
+      runner:
+        description: Which GitHub Mac to use (Intel is the fallback when the usual kind is full)
+        type: choice
+        options: [macos-26, macos-26-intel]
+        default: macos-26
 
   pull_request:
     branches:
@@ -29,7 +35,7 @@ concurrency:
 jobs:
   algorithm-package:
     name: Algorithm Package (swift test)
-    runs-on: macos-26
+    runs-on: ${{ inputs.runner || 'macos-26' }}
     if: github.repository_owner == 'nightscout' || github.repository_owner == 'wingrover'
 
     steps:
@@ -87,7 +93,7 @@ jobs:
 
   test:
     name: Run Unit Tests
-    runs-on: macos-26
+    runs-on: ${{ inputs.runner || 'macos-26' }}
     if: github.repository_owner == 'nightscout' || github.repository_owner == 'wingrover'
 
     env:
