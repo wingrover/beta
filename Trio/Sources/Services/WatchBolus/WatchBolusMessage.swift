@@ -1,0 +1,164 @@
+import Foundation
+
+/// The words the Garmin bolus app and Beta use with each other, as small dictionaries.
+/// Whole numbers only: doses are hundredths of a unit (`cu`, 4.2 U = 420), carbs are grams (`g`).
+/// The same names are used in `Garmin/BolusApp`; change both together.
+enum WatchBolus {
+    /// How long an offer can be used for, in seconds, by Beta's clock.
+    static let offerLifetime = 60
+
+    /// What the watch can ask for.
+    enum Request: Equatable {
+        case status
+        case offer(grams: Int)
+        case give(id: String, grams: Int, centiunits: Int)
+        case outcome(id: String)
+        case stop(id: String)
+    }
+
+    /// Why Beta said no. Sent as `why`.
+    enum Reason: String, Codable {
+        case off
+        case oldGlucose
+        case noData
+        case maxCarbs
+        case maxBolus
+        case maxIOB
+        case recentBolus
+        case pumpBusy
+        case expired
+        case used
+        case saveFailed
+        case badRequest
+    }
+
+    /// Where an offer has got to. All but `offered` are sent as `s`.
+    enum Phase: String, Codable {
+        /// Shown on the watch, not used yet.
+        case offered
+        case working
+        case delivering
+        case delivered
+        case stopped
+        case endedEarly
+        case carbsOnly
+        case refused
+        case carbsNotBolus
+        /// Insulin may or may not have been given.
+        case unknown
+    }
+
+    /// One offer and what became of it.
+    struct Entry: Codable, Equatable {
+        let id: String
+        let grams: Int
+        let offeredAt: Date
+        /// The suggested dose, then the confirmed dose once the offer is used.
+        var centiunits: Int
+        var doneCentiunits: Int
+        var phase: Phase
+        var reason: Reason?
+    }
+
+    /// The answer to "may I give this dose?" Only `claimed` means yes.
+    enum Claim: Equatable {
+        case claimed(Entry)
+        case expired
+        case used
+        case notFound
+        case notSaved
+    }
+}
+
+// MARK: - Reading messages
+
+extension WatchBolus.Request {
+    /// `nil` for anything that isn't exactly one of the known requests. Extra keys are ignored.
+    init?(_ message: Any) {
+        guard let message = message as? [String: Any], let type = message["t"] as? String else { return nil }
+        let id = (message["id"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+        let grams = Self.wholeNumber(message["g"])
+        let centiunits = Self.wholeNumber(message["cu"])
+
+        switch type {
+        case "status":
+            self = .status
+        case "offer":
+            guard let grams else { return nil }
+            self = .offer(grams: grams)
+        case "give":
+            guard let id, let grams, let centiunits else { return nil }
+            self = .give(id: id, grams: grams, centiunits: centiunits)
+        case "outcome":
+            guard let id else { return nil }
+            self = .outcome(id: id)
+        case "stop":
+            guard let id else { return nil }
+            self = .stop(id: id)
+        default:
+            return nil
+        }
+    }
+
+    /// Zero or more, and never rounded: a number that isn't whole is refused.
+    private static func wholeNumber(_ value: Any?) -> Int? {
+        guard let number = value as? NSNumber else { return nil }
+        // true and false also arrive as NSNumber, but always as these two shared objects.
+        guard number !== NSNumber(value: true), number !== NSNumber(value: false) else { return nil }
+        // Far above any real dose or meal; the user's own limits are checked later.
+        guard let whole = Int(exactly: number.doubleValue), (0 ... 100_000).contains(whole) else { return nil }
+        return whole
+    }
+}
+
+// MARK: - Building replies
+
+extension WatchBolus {
+    /// `why` is the reason dosing isn't allowed right now, `nil` if it is. Values Beta doesn't have are left out.
+    static func statusReply(
+        glucose: Int?,
+        trend: String?,
+        age: Int?,
+        mmol: Bool,
+        iob: Int?,
+        step: Int,
+        maxCentiunits: Int,
+        maxGrams: Int,
+        why: Reason?
+    ) -> [String: Any] {
+        var reply: [String: Any] = [
+            "t": "status", "mmol": mmol ? 1 : 0, "step": step, "maxcu": maxCentiunits, "maxg": maxGrams,
+            "ok": why == nil ? 1 : 0
+        ]
+        if let glucose { reply["bg"] = glucose }
+        if let trend { reply["trend"] = trend }
+        if let age { reply["age"] = age }
+        if let iob { reply["iob"] = iob }
+        if let why { reply["why"] = why.rawValue }
+        return reply
+    }
+
+    static func offerReply(_ entry: Entry) -> [String: Any] {
+        ["t": "offer", "id": entry.id, "g": entry.grams, "cu": entry.centiunits, "ttl": offerLifetime]
+    }
+
+    /// The answer when no offer can be made.
+    static func noReply(_ why: Reason) -> [String: Any] {
+        ["t": "no", "why": why.rawValue]
+    }
+
+    /// `nil` for an offer that hasn't been used: it has no result, and could still be used.
+    static func resultReply(_ entry: Entry) -> [String: Any]? {
+        guard entry.phase != .offered else { return nil }
+        var reply: [String: Any] = [
+            "t": "result", "id": entry.id, "s": entry.phase.rawValue, "g": entry.grams, "cu": entry.centiunits,
+            "done": entry.doneCentiunits
+        ]
+        if let reason = entry.reason { reply["why"] = reason.rawValue }
+        return reply
+    }
+
+    static func notFoundReply(id: String) -> [String: Any] {
+        ["t": "result", "id": id, "s": "notFound"]
+    }
+}

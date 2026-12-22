@@ -411,6 +411,9 @@
 		E16DC2C2DED8111FA87AB652 /* CarbWidgetIntents.swift in Sources */ = {isa = PBXBuildFile; fileRef = AE08E86FC6C8F13053F5BF1F /* CarbWidgetIntents.swift */; };
 		D83832FD1F247557F8A89BCE /* CarbWidgetIntents.swift in Sources */ = {isa = PBXBuildFile; fileRef = AE08E86FC6C8F13053F5BF1F /* CarbWidgetIntents.swift */; };
 		78F04EE8E5C7A418532C65E8 /* CarbWidgetTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AE7236FA955DE43D153C24BA /* CarbWidgetTests.swift */; };
+		64B8F748892C194EDC921686 /* WatchBolusMessage.swift in Sources */ = {isa = PBXBuildFile; fileRef = EBA17039ADBD27D0F3CB1A24 /* WatchBolusMessage.swift */; };
+		103D291BA9D208DABD445347 /* WatchBolusLedger.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3C28C5F2C481C9ECCEDA1CF4 /* WatchBolusLedger.swift */; };
+		C6E5B595EC92E316D896D138 /* WatchBolusTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 73AE54E6DA86A54010B83BBA /* WatchBolusTests.swift */; };
 		C164AFAD92480C5EAE02FBDE /* AppReadiness.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7044733EF162F6CB92C6601E /* AppReadiness.swift */; };
 		48B94F200B5732F1DE93C90B /* CarbWidget.swift in Sources */ = {isa = PBXBuildFile; fileRef = D682221BAFB51FAB61E621DF /* CarbWidget.swift */; };
 		A21ADF94A335C5465077C4C9 /* CarbWidget.swift in Sources */ = {isa = PBXBuildFile; fileRef = D682221BAFB51FAB61E621DF /* CarbWidget.swift */; };
@@ -1497,6 +1500,9 @@
 		10D5A99FAB3F555846C50B9F /* CarbWidgetLogger.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CarbWidgetLogger.swift; sourceTree = "<group>"; };
 		AE08E86FC6C8F13053F5BF1F /* CarbWidgetIntents.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CarbWidgetIntents.swift; sourceTree = "<group>"; };
 		AE7236FA955DE43D153C24BA /* CarbWidgetTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CarbWidgetTests.swift; sourceTree = "<group>"; };
+		EBA17039ADBD27D0F3CB1A24 /* WatchBolusMessage.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WatchBolusMessage.swift; sourceTree = "<group>"; };
+		3C28C5F2C481C9ECCEDA1CF4 /* WatchBolusLedger.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WatchBolusLedger.swift; sourceTree = "<group>"; };
+		73AE54E6DA86A54010B83BBA /* WatchBolusTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WatchBolusTests.swift; sourceTree = "<group>"; };
 		7044733EF162F6CB92C6601E /* AppReadiness.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppReadiness.swift; sourceTree = "<group>"; };
 		D682221BAFB51FAB61E621DF /* CarbWidget.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CarbWidget.swift; sourceTree = "<group>"; };
 		71D44AAA2CA5F5EA0036EE9E /* AlertPermissionsChecker.swift */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.swift; path = AlertPermissionsChecker.swift; sourceTree = "<group>"; };
@@ -2599,6 +2605,7 @@
 				DD7E1E30000000000000000A /* Telemetry */,
 				3811DEA525C9D88300A708ED /* UnlockManager */,
 				38E87406274F9AA500975559 /* UserNotifications */,
+				23E989A8B78012E88FCA6C6A /* WatchBolus */,
 				38E8754D275556E100975559 /* WatchManager */,
 			);
 			path = Services;
@@ -3148,6 +3155,15 @@
 			path = UserNotifications;
 			sourceTree = "<group>";
 		};
+		23E989A8B78012E88FCA6C6A /* WatchBolus */ = {
+			isa = PBXGroup;
+			children = (
+				3C28C5F2C481C9ECCEDA1CF4 /* WatchBolusLedger.swift */,
+				EBA17039ADBD27D0F3CB1A24 /* WatchBolusMessage.swift */,
+			);
+			path = WatchBolus;
+			sourceTree = "<group>";
+		};
 		38E8754D275556E100975559 /* WatchManager */ = {
 			isa = PBXGroup;
 			children = (
@@ -3209,6 +3225,7 @@
 				BD11A000000000000000A002 /* AlertMuterTests.swift */,
 				C7DA23B64976670AC36D9E84 /* QuickPickTreatmentsTests.swift */,
 				AE7236FA955DE43D153C24BA /* CarbWidgetTests.swift */,
+				73AE54E6DA86A54010B83BBA /* WatchBolusTests.swift */,
 				BD11A000000000000000A013 /* TandemKitAlertEmissionTests.swift */,
 				BD11A000000000000000A014 /* AlertColdStartReplayTests.swift */,
 				BD11A000000000000000A012 /* RileyLinkKitAlertEmissionTests.swift */,
@@ -5867,6 +5884,8 @@
 				6BCF84DD2B16843A003AD46E /* LiveActitiyAttributes.swift in Sources */,
 				E596BAC319C8CA7357B1286A /* CarbWidgetSnapshotWriter.swift in Sources */,
 				9971CE0AC42627C599032159 /* CarbWidgetLogger.swift in Sources */,
+				64B8F748892C194EDC921686 /* WatchBolusMessage.swift in Sources */,
+				103D291BA9D208DABD445347 /* WatchBolusLedger.swift in Sources */,
 				D83832FD1F247557F8A89BCE /* CarbWidgetIntents.swift in Sources */,
 				C164AFAD92480C5EAE02FBDE /* AppReadiness.swift in Sources */,
 				A21ADF94A335C5465077C4C9 /* CarbWidget.swift in Sources */,
@@ -6034,6 +6053,7 @@
 				BD11A001000000000000A002 /* AlertMuterTests.swift in Sources */,
 				6D58D168F03780DA23CB2E52 /* QuickPickTreatmentsTests.swift in Sources */,
 				78F04EE8E5C7A418532C65E8 /* CarbWidgetTests.swift in Sources */,
+				C6E5B595EC92E316D896D138 /* WatchBolusTests.swift in Sources */,
 				BD11A001000000000000A013 /* TandemKitAlertEmissionTests.swift in Sources */,
 				BD11A001000000000000A014 /* AlertColdStartReplayTests.swift in Sources */,
 				BD11A001000000000000A012 /* RileyLinkKitAlertEmissionTests.swift in Sources */,
