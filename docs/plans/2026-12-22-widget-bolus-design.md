@@ -1,5 +1,7 @@
 # Widget bolus: design
 
+**Approved by Ben 2026-12-22.**
+
 **Change:** on the medium Home Screen widget, confirming carbs also gives Beta's recommended bolus for them, unless you choose carbs only.
 
 **Why:** a meal is one decision, so it should be one confirm. This replaces the carb widget's rule that it never boluses.
@@ -12,14 +14,14 @@
                           "Logged 30 g at 14:05. Bolus 3.1 U started."
 ```
 
-- **Doing nothing cancels.** The offer lasts 30 seconds from when the dose is ready, then the widget goes back to "Choose carbs".
+- **Doing nothing cancels.** The offer lasts 30 seconds, then the widget goes back to "Choose carbs".
 - **Tapping another amount** drops the old dose and works out a new one.
-- **Working out the dose has to wake Beta,** so it takes a few seconds. The widget says "Working out dose…", with **Carbs only** already available.
+- **No wait for the dose.** Beta works out all four doses on every new reading, loop, bolus or carb entry, so the button appears at once. It works the dose out again when you confirm. (Changed after approval: the approved version waited for Beta to wake before showing a dose. Same rules, less waiting.)
 
 ## Safety rules
 
 1. **You always see the dose before you confirm it.** The button carries the grams and units it shows, and can only give those.
-2. **One offer, one dose.** Beta marks the offer as used, on disk, before doing anything else. A double tap, late tap or restart can't use it again.
+2. **One offer, one dose.** Beta saves the offer as used before doing anything else. A double tap, late tap or restart can't use it again.
 3. **Beta works out the dose** with its own calculator, including insulin on board and its limits. The algorithm and the calculator don't change.
 4. **Everything is checked again on confirm, before anything is saved:** time limit, glucose no more than 10 minutes old, max carbs, max bolus, max IOB and the recent-bolus check. If one fails, nothing is logged or given, and the widget says why.
 5. **If the dose has changed since you saw it,** nothing is given. The widget shows the new dose to confirm.
