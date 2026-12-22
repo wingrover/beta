@@ -29,24 +29,6 @@ import WidgetKit
     }
 }
 
-@available(iOS 17.0, *) struct AdjustWidgetCarbsIntent: AppIntent {
-    static var title: LocalizedStringResource = "Adjust carbs"
-    static var isDiscoverable = false
-    static var authenticationPolicy: IntentAuthenticationPolicy = .requiresLocalDeviceAuthentication
-
-    @Parameter(title: "Change") var delta: Int
-
-    init() {}
-    init(delta: Int) { self.delta = delta }
-
-    func perform() async throws -> some IntentResult {
-        if let store = CarbWidget.Store.shared {
-            store.choose { $0.adjust(by: delta, maxCarbs: store.snapshot?.maxCarbs, now: Date()) }
-        }
-        return .result()
-    }
-}
-
 @available(iOS 17.0, *) struct LogWidgetCarbsIntent: LiveActivityIntent {
     static var title: LocalizedStringResource = "Log carbs"
     static var isDiscoverable = false
