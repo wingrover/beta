@@ -226,10 +226,10 @@ import Testing
     @Test("Work cut off by a restart reads as unknown") func restartMakesWorkUnknown() throws {
         let ledger = openLedger()
         let working = try #require(ledger.offer(grams: 45, centiunits: 420))
-        let delivering = try #require(ledger.offer(grams: 30, centiunits: 300))
-        let delivered = try #require(ledger.offer(grams: 20, centiunits: 200))
         #expect(isClaimed(ledger.claim(id: working.id, grams: 45, centiunits: 420)))
+        let delivering = try #require(ledger.offer(grams: 30, centiunits: 300))
         #expect(isClaimed(ledger.claim(id: delivering.id, grams: 30, centiunits: 300)))
+        let delivered = try #require(ledger.offer(grams: 20, centiunits: 200))
         #expect(isClaimed(ledger.claim(id: delivered.id, grams: 20, centiunits: 200)))
         ledger.finish(id: delivering.id, phase: .delivering, done: 100, reason: nil)
         ledger.finish(id: delivered.id, phase: .delivered, done: 200, reason: nil)
@@ -269,8 +269,8 @@ import Testing
     @Test("A damaged file starts empty") func corruptFileStartsEmpty() throws {
         let first = openLedger()
         let used = try #require(first.offer(grams: 45, centiunits: 420))
-        let unused = try #require(first.offer(grams: 45, centiunits: 420))
         #expect(isClaimed(first.claim(id: used.id, grams: 45, centiunits: 420)))
+        let unused = try #require(first.offer(grams: 45, centiunits: 420))
         try Data("not json".utf8).write(to: file)
 
         let ledger = openLedger()
@@ -354,6 +354,72 @@ import Testing
         ledger.finish(id: offer.id, phase: .delivered, done: 420, reason: nil)
         #expect(ledger.entry(offer.id)?.phase == .delivered)
         #expect(ledger.entry(offer.id)?.doneCentiunits == 420)
+    }
+
+    /// Nothing was given, and the offer can't be used any more: "refused, expired" says both.
+    private func expectClosed(_ offer: WatchBolus.Entry, in ledger: WatchBolusLedger) {
+        #expect(ledger.entry(offer.id)?.phase == .refused)
+        #expect(ledger.entry(offer.id)?.reason == .expired)
+        #expect(ledger.entry(offer.id)?.doneCentiunits == 0)
+        #expect(ledger.claim(id: offer.id, grams: offer.grams, centiunits: offer.centiunits) == .used)
+    }
+
+    @Test("A new offer closes the older unused one") func newOfferClosesOlder() throws {
+        let ledger = openLedger()
+        let used = try #require(ledger.offer(grams: 20, centiunits: 200))
+        #expect(isClaimed(ledger.claim(id: used.id, grams: 20, centiunits: 200)))
+        let older = try #require(ledger.offer(grams: 45, centiunits: 420))
+        let newer = try #require(ledger.offer(grams: 30, centiunits: 300))
+
+        let onDisk = try JSONDecoder().decode([WatchBolus.Entry].self, from: Data(contentsOf: file))
+        #expect(onDisk.first { $0.id == older.id }?.phase == .refused, "Closed in the same write as the new offer")
+
+        expectClosed(older, in: ledger)
+        #expect(ledger.entry(used.id)?.phase == .working, "A dose under way is untouched")
+        #expect(isClaimed(ledger.claim(id: newer.id, grams: 30, centiunits: 300)))
+    }
+
+    @Test("A new offer that can't be written leaves the older one as it was") func failedOfferChangesNothing() throws {
+        let ledger = openLedger()
+        let older = try #require(ledger.offer(grams: 45, centiunits: 420))
+        try makeUnwritable()
+        #expect(ledger.offer(grams: 30, centiunits: 300) == nil)
+        #expect(ledger.entry(older.id) == older)
+
+        try makeFolder()
+        now += 60
+        #expect(ledger.claim(id: older.id, grams: 45, centiunits: 420) == .expired, "Its 60 seconds did not start again")
+    }
+
+    @Test("An unused offer doesn't survive a restart") func restartClosesUnusedOffers() throws {
+        let offer = try #require(openLedger().offer(grams: 45, centiunits: 420))
+        let restarted = openLedger()
+        expectClosed(offer, in: restarted)
+        #expect(restarted.offer(grams: 45, centiunits: 420) != nil)
+    }
+
+    @Test("A claim that wasn't saved can't be used after a restart") func unsavedClaimIsDeadAfterRestart() throws {
+        let ledger = openLedger()
+        let offer = try #require(ledger.offer(grams: 45, centiunits: 420))
+        let saved = try Data(contentsOf: file)
+        try makeUnwritable()
+        #expect(ledger.claim(id: offer.id, grams: 45, centiunits: 420) == .notSaved)
+
+        // The file still says "offered", as it did before the failed write.
+        try makeFolder()
+        try saved.write(to: file)
+        expectClosed(offer, in: openLedger())
+    }
+
+    @Test("Closing at a restart holds when the file can't be written") func restartCloseNeedsNoWrite() throws {
+        let offer = try #require(openLedger().offer(grams: 45, centiunits: 420))
+        let restarted = openLedger()
+        #expect(restarted.entry(offer.id) != nil, "The file has been read")
+        try makeUnwritable()
+        expectClosed(offer, in: restarted)
+        #expect(restarted.offer(grams: 30, centiunits: 300) == nil)
+        try makeFolder()
+        expectClosed(offer, in: restarted)
     }
 
     @Test("Entries are kept for 24 hours") func keepsADay() throws {

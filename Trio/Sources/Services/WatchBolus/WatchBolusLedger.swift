@@ -3,7 +3,8 @@ import Foundation
 /// Remembers every offer made to the watch and what became of it, so that one offer can never give two doses.
 ///
 /// An offer is marked as used on disk before `claim` says yes. After that, no repeat, late message or restart
-/// can use it again. Make only one ledger per file: the lock is what keeps claims apart.
+/// can use it again. Only the newest offer can be used, and only until Beta restarts.
+/// Make only one ledger per file: the lock is what keeps claims apart.
 final class WatchBolusLedger: @unchecked Sendable {
     private static let keepFor: TimeInterval = 24 * 60 * 60
 
@@ -19,7 +20,8 @@ final class WatchBolusLedger: @unchecked Sendable {
         self.now = now
     }
 
-    /// Makes a new offer. `nil` if it could not be written.
+    /// Makes a new offer and closes any older unused one, in one write. `nil` if that could not be written, and then
+    /// nothing has changed: an older offer keeps what was left of its 60 seconds.
     func offer(grams: Int, centiunits: Int) -> WatchBolus.Entry? {
         lock.lock()
         defer { lock.unlock() }
@@ -35,7 +37,9 @@ final class WatchBolusLedger: @unchecked Sendable {
             phase: .offered,
             reason: nil
         )
-        let updated = entries.filter { date.timeIntervalSince($0.offeredAt) < Self.keepFor } + [entry]
+        var updated = entries.filter { date.timeIntervalSince($0.offeredAt) < Self.keepFor }
+        for index in updated.indices { updated[index].closeIfUnused() }
+        updated.append(entry)
         guard write(updated) else { return nil }
         loadedEntries = updated
         return entry
@@ -53,8 +57,7 @@ final class WatchBolusLedger: @unchecked Sendable {
         let age = now().timeIntervalSince(entries[index].offeredAt)
         guard age >= 0, age < TimeInterval(WatchBolus.offerLifetime) else {
             // Closed for good, so setting the clock back can't make it usable again.
-            entries[index].phase = .refused
-            entries[index].reason = .expired
+            entries[index].closeIfUnused()
             loadedEntries = entries
             write(entries)
             return .expired
@@ -115,9 +118,12 @@ final class WatchBolusLedger: @unchecked Sendable {
             return nil
         }
 
-        // Nothing is under way when the app has just started, so any work was cut off part way through.
-        for index in entries.indices where entries[index].phase.isLive {
-            entries[index].phase = .unknown
+        // Nothing is under way when the app has just started, so any work was cut off part way through. Unused offers
+        // end here too: the file can say "offered" when the watch was told "refused", if saving a claim failed.
+        // This needs no write, because every start does it again.
+        for index in entries.indices {
+            if entries[index].phase.isLive { entries[index].phase = .unknown }
+            entries[index].closeIfUnused()
         }
         loadedEntries = entries
         return entries
@@ -136,6 +142,15 @@ final class WatchBolusLedger: @unchecked Sendable {
         } catch {
             return false
         }
+    }
+}
+
+private extension WatchBolus.Entry {
+    /// Ends an offer that was never used. "Refused, expired" tells the watch nothing was given and to ask again.
+    mutating func closeIfUnused() {
+        guard phase == .offered else { return }
+        phase = .refused
+        reason = .expired
     }
 }
 
