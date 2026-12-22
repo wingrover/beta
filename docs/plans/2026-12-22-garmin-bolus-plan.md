@@ -30,10 +30,12 @@ Whole numbers only: `cu` is hundredths of a unit (4.2 U = 420), `g` grams, `bg` 
 
 | From | Message |
 |---|---|
-| Watch | `{t:"status"}` · `{t:"offer", g}` · `{t:"give", id, g, cu}` · `{t:"outcome", id}` · `{t:"stop", id}` |
-| Beta | `{t:"status", bg, trend, age, mmol, iob, step, maxcu, maxg, ok, why}` (`iob`, `step`, `maxcu` in hundredths; `mmol`, `ok` are 0/1) |
+| Watch | `{t:"status", n}` · `{t:"offer", g}` · `{t:"give", id, g, cu}` · `{t:"outcome", id}` · `{t:"stop", id}` |
+| Beta | `{t:"status", n, bg, trend, age, mmol, iob, step, maxcu, maxg, ok, why}` (`iob`, `step`, `maxcu` in hundredths; `mmol`, `ok` are 0/1) |
 | Beta | `{t:"offer", id, g, cu, ttl}`, or `{t:"no", why}` |
 | Beta | `{t:"result", id, s, g, cu, done, why}` (`done` = hundredths given so far) |
+
+`n` numbers a status ask and Beta echoes it, so a queued old reply is never shown as current.
 
 `s`: `working`, `delivering`, `delivered`, `stopped`, `endedEarly`, `carbsOnly`, `refused`, `carbsNotBolus`, `unknown`, `notFound`.
 `why`: `off`, `oldGlucose`, `noData`, `maxCarbs`, `maxBolus`, `maxIOB`, `recentBolus`, `pumpBusy`, `expired`, `used`, `saveFailed`, `badRequest`.
