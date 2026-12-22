@@ -88,29 +88,18 @@ import Testing
         var state = CarbWidget.State()
         state.select(30, maxCarbs: 250, now: now)
         let shown = try #require(state.selection?.id)
-        state.adjust(by: 10, maxCarbs: 250, now: now)
-        #expect(state.selection?.grams == 40)
+        state.select(45, maxCarbs: 250, now: now)
+        #expect(state.selection?.grams == 45)
         #expect(state.claim(id: shown, now: now) == .superseded)
         #expect(state.selection == nil)
     }
 
-    @Test("-/+ move in 10 g steps, restart the 10 seconds and clear at zero") func customAmount() {
+    @Test("Choosing another amount restarts the 10 seconds") func chooseAgain() {
         var state = CarbWidget.State()
-        state.adjust(by: 10, maxCarbs: 250, now: now)
-        #expect(state.selection?.grams == 10)
-        state.adjust(by: 10, maxCarbs: 250, now: now.addingTimeInterval(9))
-        #expect(state.selection?.grams == 20)
-        #expect(state.liveSelection(at: now.addingTimeInterval(18)) != nil)
-        state.adjust(by: -10, maxCarbs: 250, now: now.addingTimeInterval(10))
-        state.adjust(by: -10, maxCarbs: 250, now: now.addingTimeInterval(10))
-        #expect(state.selection == nil)
-    }
-
-    @Test("-/+ after expiry starts again from zero") func adjustAfterExpiry() {
-        var state = CarbWidget.State()
-        state.select(60, maxCarbs: 250, now: now)
-        state.adjust(by: 10, maxCarbs: 250, now: now.addingTimeInterval(11))
-        #expect(state.selection?.grams == 10)
+        state.select(15, maxCarbs: 250, now: now)
+        state.select(30, maxCarbs: 250, now: now.addingTimeInterval(9))
+        #expect(state.liveSelection(at: now.addingTimeInterval(18))?.grams == 30)
+        #expect(state.liveSelection(at: now.addingTimeInterval(19)) == nil)
     }
 
     @Test("Amounts over max carbs cannot be chosen") func maxCarbsWhenChoosing() {
@@ -118,10 +107,11 @@ import Testing
         state.select(45, maxCarbs: 40, now: now)
         #expect(state.selection == nil)
         state.select(30, maxCarbs: 40, now: now)
-        state.adjust(by: 10, maxCarbs: 40, now: now)
-        #expect(state.selection?.grams == 40)
-        state.adjust(by: 10, maxCarbs: 40, now: now)
-        #expect(state.selection?.grams == 40)
+        #expect(state.selection?.grams == 30)
+        state.select(45, maxCarbs: 40, now: now)
+        #expect(state.selection?.grams == 30)
+        state.select(45, maxCarbs: 45, now: now)
+        #expect(state.selection?.grams == 45)
     }
 
     @Test("Nothing can be chosen while a save is running; an overdue save is not shown as logged") func whileSaving() throws {
@@ -165,7 +155,7 @@ import Testing
     }
 
     private func choose(_ grams: Int, at date: Date = Date()) throws -> String {
-        store.update { $0.select(grams, maxCarbs: nil, now: date) }
+        store.choose { $0.select(grams, maxCarbs: nil, now: date) }
         return try #require(store.state.selection?.id)
     }
 
@@ -235,15 +225,54 @@ import Testing
         #expect(failure != nil)
     }
 
-    @Test("A save whose claim was replaced saves nothing and leaves the new choice alone") func replacedClaim() async throws {
+    @Test("A save that starts too late saves nothing, says so, and leaves a newer choice alone") func replacedClaim() async throws {
         let old = Date().addingTimeInterval(-60)
         let id = try choose(30, at: old)
         await logger(ready: { [store] in
-            store.update { $0.select(45, maxCarbs: nil, now: Date()) }
+            store.choose { $0.select(45, maxCarbs: nil, now: Date()) }
         }).log(selectionID: id, tappedAt: old)
         #expect(await saves.entries.isEmpty)
         #expect(store.state.selection?.grams == 45)
+        #expect(failure?.contains("30") == true)
+    }
+
+    @Test("Choosing at the same moment as a log cannot undo it or log twice") func chooseDuringClaim() async throws {
+        let id = try choose(30)
+        let now = Date()
+        // The extension reads the state, the app claims, then the extension writes its choice.
+        store.choose { state in
+            _ = store.update { $0.claim(id: id, now: now) }
+            state.select(45, maxCarbs: nil, now: now)
+        }
+        #expect(store.state.saving?.id == id)
+        #expect(store.state.liveSelection(at: now) == nil)
+        let newID = try #require(store.state.selection?.id)
+        await logger().log(selectionID: id, tappedAt: now)
+        await logger().log(selectionID: newID, tappedAt: now)
+        #expect(await saves.entries.isEmpty)
+        #expect(store.state.saving?.id == id)
+    }
+
+    @Test("A used choice cannot be logged again, and a mismatched tap uses up the choice") func closedChoices() async throws {
+        let id = try choose(30)
+        await logger().log(selectionID: "older button", tappedAt: Date())
+        #expect(store.state.selection == nil)
+        #expect(failure != nil)
+        await logger().log(selectionID: id, tappedAt: Date())
+        #expect(await saves.entries.isEmpty)
+    }
+
+    @Test("A new choice clears the last result, but not a save that never reported back") func newChoice() async throws {
+        await logger().log(selectionID: try choose(30), tappedAt: Date())
+        _ = try choose(15)
         #expect(store.state.outcome == nil)
+
+        let old = Date().addingTimeInterval(-60)
+        let lost = try choose(45, at: old)
+        _ = store.update { $0.claim(id: lost, now: old) }
+        _ = try choose(15)
+        #expect(store.state.saving?.id == lost)
+        #expect(store.state.liveSelection(at: Date())?.grams == 15)
     }
 
     @Test("A stray tap does not hide a save in progress") func strayTapWhileSaving() async throws {

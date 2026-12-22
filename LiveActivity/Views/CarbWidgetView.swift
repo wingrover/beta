@@ -42,7 +42,8 @@ struct CarbWidgetView: View {
                 VStack(spacing: 8) {
                     mediumGlance
                     presets
-                    customRow
+                    // Dims from the moment of a tap until the result is drawn.
+                    status.invalidatableContent().frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
             }
         }
@@ -147,25 +148,11 @@ struct CarbWidgetView: View {
         .lineLimit(1)
     }
 
-    private var customRow: some View {
-        HStack(spacing: 6) {
-            Button(intent: AdjustWidgetCarbsIntent(delta: -CarbWidget.customStep)) { Image(systemName: "minus") }
-                .disabled(isSaving || selection == nil)
-                .accessibilityLabel(Text("\(CarbWidget.customStep) g less"))
-            status.frame(maxWidth: .infinity)
-            Button(intent: AdjustWidgetCarbsIntent(delta: CarbWidget.customStep)) { Image(systemName: "plus") }
-                .disabled(isSaving || !isAllowed((selection?.grams ?? 0) + CarbWidget.customStep))
-                .accessibilityLabel(Text("\(CarbWidget.customStep) g more"))
-        }
-        .buttonStyle(.bordered)
-        .tint(.gray)
-    }
-
     /// One thing at a time: the amount to confirm, a save in progress, or what happened last.
     @ViewBuilder private var status: some View {
         if let selection {
             Button(intent: LogWidgetCarbsIntent(selectionID: selection.id)) {
-                Text("Log \(selection.grams) g").font(.headline).frame(maxWidth: .infinity)
+                Text("Log \(selection.grams) g").font(.headline).frame(maxWidth: .infinity, maxHeight: .infinity)
             }
             .buttonStyle(.borderedProminent)
             .tint(.green)

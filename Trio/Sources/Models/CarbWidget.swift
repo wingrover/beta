@@ -1,15 +1,14 @@
 import Foundation
 
 /// Rules and shared state for the Home Screen carb widget (docs/plans/2026-12-22-carb-widget-design.md).
-/// Compiled into both the app and the LiveActivity widget extension. The app writes, the extension only reads:
-/// every button is a LiveActivityIntent, which iOS runs in the app's process.
+/// Compiled into both the app and the LiveActivity widget extension. Choosing an amount runs in the extension, so
+/// it does not wait for the app to wake; logging runs in the app.
 ///
 /// Logged carbs feed the insulin algorithm, so a tap that is late, repeated or aimed at an amount that is no
 /// longer selected must log nothing. The widget never suggests or delivers a bolus.
 enum CarbWidget {
     static let kind = "CarbWidget"
     static let presets = [15, 30, 45, 60]
-    static let customStep = 10
     static let selectionLifetime: TimeInterval = 10
     static let staleAfter: TimeInterval = 10 * 60
     /// A save that has not reported back by now is shown as "check Beta", never as logged.
@@ -140,9 +139,13 @@ extension CarbWidget {
         var saving: Saving?
         var outcome: Outcome?
         var lastClaimedID: String?
+        /// The last selection a tap on "Log" used up, whether or not it was logged.
+        var closedSelectionID: String?
 
+        /// The amount "Log" may offer. None while a save is running, even if a choice slipped in beside it.
         func liveSelection(at now: Date) -> Selection? {
-            selection.flatMap { $0.isLive(at: now) ? $0 : nil }
+            guard !isSaving(at: now) else { return nil }
+            return selection.flatMap { $0.isLive(at: now) ? $0 : nil }
         }
 
         func isSaving(at now: Date) -> Bool {
@@ -153,23 +156,14 @@ extension CarbWidget {
         mutating func select(_ grams: Int, maxCarbs: Decimal?, now: Date) {
             guard !isSaving(at: now), CarbWidget.isAllowed(grams, maxCarbs: maxCarbs) else { return }
             selection = Selection(id: UUID().uuidString, grams: grams, selectedAt: now)
-            saving = nil
-            outcome = nil
-        }
-
-        /// -/+ move the current choice, or start from 0 g when nothing is chosen. Going to 0 g or below clears it.
-        mutating func adjust(by delta: Int, maxCarbs: Decimal?, now: Date) {
-            guard !isSaving(at: now) else { return }
-            let grams = (liveSelection(at: now)?.grams ?? 0) + delta
-            if grams <= 0 { selection = nil } else { select(grams, maxCarbs: maxCarbs, now: now) }
         }
 
         /// Takes the selection so that it can be logged once, whatever happens next.
         mutating func claim(id: String, now: Date) -> Claim {
-            if id == lastClaimedID { return .alreadyClaimed }
-            let current = selection
+            if id == lastClaimedID || isSaving(at: now) { return .alreadyClaimed }
+            guard let current = selection else { return .expired }
             selection = nil
-            guard let current else { return .expired }
+            closedSelectionID = current.id
             guard current.id == id else { return .superseded }
             guard current.isLive(at: now) else { return .expired }
             lastClaimedID = id
@@ -209,11 +203,15 @@ extension CarbWidget {
 
 extension CarbWidget {
     /// Small JSON values in the app-group UserDefaults.
+    ///
+    /// Each value has one writer: the extension writes the selection, the app everything else. Neither can undo
+    /// the other's write, so a choice made during a claim can never bring back an amount already logged.
     struct Store {
-        /// All writers run in the app's process, so a process-wide lock makes each read-change-write atomic.
-        private static let lock = NSLock()
+        private static let appLock = NSLock()
+        private static let selectionLock = NSLock()
         private static let snapshotKey = "carbWidget.snapshot"
         private static let stateKey = "carbWidget.state"
+        private static let selectionKey = "carbWidget.selection"
 
         private let defaults: UserDefaults
 
@@ -234,13 +232,31 @@ extension CarbWidget {
             nonmutating set { write(newValue, Self.snapshotKey) }
         }
 
-        var state: State { read(Self.stateKey) ?? State() }
+        var state: State {
+            var state: State = read(Self.stateKey) ?? State()
+            let selection: Selection? = read(Self.selectionKey)
+            state.selection = selection?.id == state.closedSelectionID ? nil : selection
+            // A newer choice replaces the last result. A save that never reported back stays visible.
+            if let selection, let outcome = state.outcome, selection.selectedAt > outcome.date { state.outcome = nil }
+            return state
+        }
 
+        /// For the extension: saves only the selection.
+        func choose(_ change: (inout State) -> Void) {
+            Self.selectionLock.lock()
+            defer { Self.selectionLock.unlock() }
+            var state = self.state
+            change(&state)
+            write(state.selection, Self.selectionKey)
+        }
+
+        /// For the app: saves everything except the selection. The lock makes a claim atomic, so a double tap logs once.
         @discardableResult func update<Result>(_ change: (inout State) -> Result) -> Result {
-            Self.lock.lock()
-            defer { Self.lock.unlock() }
+            Self.appLock.lock()
+            defer { Self.appLock.unlock() }
             var state = self.state
             let result = change(&state)
+            state.selection = nil
             write(state, Self.stateKey)
             return result
         }
