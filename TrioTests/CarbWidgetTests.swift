@@ -165,7 +165,7 @@ import Testing
     }
 
     private func choose(_ grams: Int, at date: Date = Date()) throws -> String {
-        store.update { $0.select(grams, maxCarbs: nil, now: date) }
+        store.choose { $0.select(grams, maxCarbs: nil, now: date) }
         return try #require(store.state.selection?.id)
     }
 
@@ -235,15 +235,54 @@ import Testing
         #expect(failure != nil)
     }
 
-    @Test("A save whose claim was replaced saves nothing and leaves the new choice alone") func replacedClaim() async throws {
+    @Test("A save that starts too late saves nothing, says so, and leaves a newer choice alone") func replacedClaim() async throws {
         let old = Date().addingTimeInterval(-60)
         let id = try choose(30, at: old)
         await logger(ready: { [store] in
-            store.update { $0.select(45, maxCarbs: nil, now: Date()) }
+            store.choose { $0.select(45, maxCarbs: nil, now: Date()) }
         }).log(selectionID: id, tappedAt: old)
         #expect(await saves.entries.isEmpty)
         #expect(store.state.selection?.grams == 45)
+        #expect(failure?.contains("30") == true)
+    }
+
+    @Test("Choosing at the same moment as a log cannot undo it or log twice") func chooseDuringClaim() async throws {
+        let id = try choose(30)
+        let now = Date()
+        // The extension reads the state, the app claims, then the extension writes its choice.
+        store.choose { state in
+            _ = store.update { $0.claim(id: id, now: now) }
+            state.select(45, maxCarbs: nil, now: now)
+        }
+        #expect(store.state.saving?.id == id)
+        #expect(store.state.liveSelection(at: now) == nil)
+        let newID = try #require(store.state.selection?.id)
+        await logger().log(selectionID: id, tappedAt: now)
+        await logger().log(selectionID: newID, tappedAt: now)
+        #expect(await saves.entries.isEmpty)
+        #expect(store.state.saving?.id == id)
+    }
+
+    @Test("A used choice cannot be logged again, and a mismatched tap uses up the choice") func closedChoices() async throws {
+        let id = try choose(30)
+        await logger().log(selectionID: "older button", tappedAt: Date())
+        #expect(store.state.selection == nil)
+        #expect(failure != nil)
+        await logger().log(selectionID: id, tappedAt: Date())
+        #expect(await saves.entries.isEmpty)
+    }
+
+    @Test("A new choice clears the last result, but not a save that never reported back") func newChoice() async throws {
+        await logger().log(selectionID: try choose(30), tappedAt: Date())
+        _ = try choose(15)
         #expect(store.state.outcome == nil)
+
+        let old = Date().addingTimeInterval(-60)
+        let lost = try choose(45, at: old)
+        _ = store.update { $0.claim(id: lost, now: old) }
+        _ = try choose(15)
+        #expect(store.state.saving?.id == lost)
+        #expect(store.state.liveSelection(at: Date())?.grams == 15)
     }
 
     @Test("A stray tap does not hide a save in progress") func strayTapWhileSaving() async throws {

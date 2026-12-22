@@ -152,7 +152,8 @@ struct CarbWidgetView: View {
             Button(intent: AdjustWidgetCarbsIntent(delta: -CarbWidget.customStep)) { Image(systemName: "minus") }
                 .disabled(isSaving || selection == nil)
                 .accessibilityLabel(Text("\(CarbWidget.customStep) g less"))
-            status.frame(maxWidth: .infinity)
+            // Dims from the moment of a tap until the result is drawn.
+            status.invalidatableContent().frame(maxWidth: .infinity)
             Button(intent: AdjustWidgetCarbsIntent(delta: CarbWidget.customStep)) { Image(systemName: "plus") }
                 .disabled(isSaving || !isAllowed((selection?.grams ?? 0) + CarbWidget.customStep))
                 .accessibilityLabel(Text("\(CarbWidget.customStep) g more"))
