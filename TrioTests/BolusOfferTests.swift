@@ -1,0 +1,500 @@
+import Foundation
+import Testing
+
+@testable import Trio
+
+private let allReasons: [BolusOffer.Reason] = [
+    .off, .oldGlucose, .noLoop, .noData, .pumpBusy, .recentBolus, .maxIOB, .maxBolus, .notNeeded
+]
+
+@Suite("Bolus offer: deciding") struct BolusOfferDecideTests {
+    private let now = Date(timeIntervalSince1970: 1_800_000_000)
+
+    private func good() -> BolusOffer.Inputs {
+        BolusOffer.Inputs(
+            allowed: true, glucoseDate: now, loopDate: now, iobKnown: true,
+            pumpReady: true, bolusSinceLoop: false, recommended: 3.1
+        )
+    }
+
+    private func decide(_ change: (inout BolusOffer.Inputs) -> Void) -> BolusOffer {
+        var inputs = good()
+        change(&inputs)
+        return BolusOffer.decide(inputs, now: now)
+    }
+
+    @Test("With every check passing, the recommendation is offered unchanged") func offers() {
+        #expect(decide { _ in } == .dose(3.1))
+        #expect(decide { $0.recommended = 0.05 } == .dose(0.05))
+    }
+
+    @Test("The first failing check gives the reason, in a fixed order") func order() {
+        // Everything fails at first; each step mends the check just reported, so the next one must show.
+        var inputs = BolusOffer.Inputs(
+            allowed: false, glucoseDate: nil, loopDate: .distantPast, iobKnown: false,
+            pumpReady: false, bolusSinceLoop: true, recommended: 0
+        )
+        #expect(BolusOffer.decide(inputs, now: now) == .none(.off))
+        inputs.allowed = true
+        #expect(BolusOffer.decide(inputs, now: now) == .none(.oldGlucose))
+        inputs.glucoseDate = now
+        #expect(BolusOffer.decide(inputs, now: now) == .none(.noLoop))
+        inputs.loopDate = now
+        #expect(BolusOffer.decide(inputs, now: now) == .none(.noData))
+        inputs.iobKnown = true
+        #expect(BolusOffer.decide(inputs, now: now) == .none(.pumpBusy))
+        inputs.pumpReady = true
+        #expect(BolusOffer.decide(inputs, now: now) == .none(.recentBolus))
+        inputs.bolusSinceLoop = false
+        #expect(BolusOffer.decide(inputs, now: now) == .none(.notNeeded))
+        inputs.recommended = 1
+        #expect(BolusOffer.decide(inputs, now: now) == .dose(1))
+    }
+
+    @Test("Glucose may be 10 minutes old, and not from the future") func glucoseAge() {
+        #expect(decide { $0.glucoseDate = now.addingTimeInterval(-600) } == .dose(3.1))
+        #expect(decide { $0.glucoseDate = now.addingTimeInterval(-601) } == .none(.oldGlucose))
+        #expect(decide { $0.glucoseDate = now.addingTimeInterval(60) } == .dose(3.1))
+        #expect(decide { $0.glucoseDate = now.addingTimeInterval(61) } == .none(.oldGlucose))
+    }
+
+    @Test("The last loop may be 15 minutes old, and not from the future") func loopAge() {
+        #expect(decide { $0.loopDate = now.addingTimeInterval(-900) } == .dose(3.1))
+        #expect(decide { $0.loopDate = now.addingTimeInterval(-901) } == .none(.noLoop))
+        #expect(decide { $0.loopDate = now.addingTimeInterval(61) } == .none(.noLoop))
+    }
+
+    @Test("Nothing recommended means nothing offered") func notNeeded() {
+        #expect(decide { $0.recommended = 0 } == .none(.notNeeded))
+        #expect(decide { $0.recommended = -1 } == .none(.notNeeded))
+        #expect(decide { $0.recommended = .nan } == .none(.notNeeded))
+    }
+
+    @Test("Every reason has its own text") func texts() {
+        #expect(Set(allReasons.map(\.text)).count == allReasons.count)
+        #expect(allReasons.allSatisfy { !$0.text.isEmpty })
+    }
+
+    // A dose that came back from storage slightly different would never match the fresh one.
+    @Test("Doses survive storage exactly") func roundTrip() throws {
+        var doses: [Int: BolusOffer] = [:]
+        for step in 1 ... 1200 { doses[step] = .dose(Decimal(step) * Decimal(string: "0.025")!) }
+        for (index, reason) in allReasons.enumerated() { doses[-index - 1] = BolusOffer.none(reason) }
+        let decoded = try JSONDecoder().decode([Int: BolusOffer].self, from: JSONEncoder().encode(doses))
+        #expect(decoded == doses)
+    }
+}
+
+@Suite("Carb widget: choosing a bolus") struct CarbWidgetBolusStateTests {
+    private let now = Date(timeIntervalSince1970: 1_800_000_000)
+    private let store = CarbWidget.Store(defaults: UserDefaults(suiteName: "BolusOfferTests.\(UUID().uuidString)")!)
+
+    private func chosen(_ grams: Int = 30, _ offer: BolusOffer? = .dose(3.1)) throws -> (CarbWidget.State, String) {
+        var state = CarbWidget.State()
+        state.select(grams, offer: offer, maxCarbs: 250, now: now)
+        return (state, try #require(state.selection?.id))
+    }
+
+    private func claim(_ selection: CarbWidget.Selection, after seconds: TimeInterval) -> CarbWidget.Claim {
+        store.update { $0.claim(id: selection.id, withBolus: true, now: now.addingTimeInterval(seconds)) }
+    }
+
+    @Test("An offer lasts 30 seconds") func offerLastsThirtySeconds() throws {
+        let (state, id) = try chosen()
+        var inTime = state
+        guard case let .claimed(selection) = inTime.claim(id: id, withBolus: true, now: now.addingTimeInterval(29.9)) else {
+            Issue.record("Should be claimed just before it expires")
+            return
+        }
+        #expect(selection.offer == .dose(3.1))
+        var late = state
+        #expect(late.claim(id: id, withBolus: true, now: now.addingTimeInterval(30)) == .expired)
+        #expect(late.saving == nil && !late.unsettledBolus)
+    }
+
+    @Test("A bolus cannot be confirmed when no dose was shown") func bolusNeedsADose() throws {
+        for offer in [nil, BolusOffer.none(.recentBolus)] {
+            var (state, id) = try chosen(30, offer)
+            #expect(state.claim(id: id, withBolus: true, now: now) == .superseded)
+            #expect(state.saving == nil && !state.unsettledBolus)
+        }
+    }
+
+    @Test("A claimed bolus is unsettled until its result is known") func claimWithBolusIsUnsettled() throws {
+        var (state, id) = try chosen()
+        var carbsOnly = state
+        _ = state.claim(id: id, withBolus: true, now: now)
+        #expect(state.saving?.units == 3.1 && state.unsettledBolus)
+        _ = carbsOnly.claim(id: id, withBolus: false, now: now)
+        #expect(carbsOnly.saving != nil && carbsOnly.saving?.units == nil && !carbsOnly.unsettledBolus)
+    }
+
+    @Test("No dose is offered or given while an earlier bolus is unsettled") func unsettledBlocksOffers() throws {
+        var state = CarbWidget.State()
+        state.unsettledBolus = true
+        state.select(30, offer: .dose(3.1), maxCarbs: 250, now: now)
+        #expect(state.selection?.grams == 30)
+        #expect(state.selection?.offer == BolusOffer.none(.noData))
+
+        // Chosen just before the bolus became unsettled: the dose is hidden and cannot be claimed.
+        var (slippedIn, id) = try chosen()
+        slippedIn.unsettledBolus = true
+        #expect(slippedIn.liveSelection(at: now)?.offer == BolusOffer.none(.noData))
+        #expect(slippedIn.claim(id: id, withBolus: true, now: now) == .superseded)
+        #expect(slippedIn.saving == nil && slippedIn.unsettledBolus)
+    }
+
+    @Test("Logging only carbs does not settle an earlier bolus") func carbsDoNotSettle() throws {
+        var (state, id) = try chosen()
+        state.unsettledBolus = true
+        _ = state.claim(id: id, withBolus: false, now: now)
+        state.finish(id: id, .logged(grams: 30, at: now))
+        #expect(state.outcome == .logged(grams: 30, at: now))
+        #expect(state.unsettledBolus)
+    }
+
+    @Test("Opening Beta settles an unknown bolus, but not one that is running") func openingBetaSettles() throws {
+        var (state, id) = try chosen()
+        _ = state.claim(id: id, withBolus: true, now: now)
+        let running = state
+        state.appOpened(now: now.addingTimeInterval(29))
+        #expect(state == running)
+        state.appOpened(now: now.addingTimeInterval(30))
+        #expect(state.saving == nil && !state.unsettledBolus)
+
+        var unknown = running
+        unknown.finish(id: id, .bolusUnknown(grams: 30, units: 3.1, at: now))
+        #expect(unknown.unsettledBolus)
+        unknown.appOpened(now: now.addingTimeInterval(5))
+        #expect(!unknown.unsettledBolus)
+    }
+
+    @Test("A result that arrives after Beta was opened is still shown") func resultAfterOpening() throws {
+        var (state, id) = try chosen()
+        _ = state.claim(id: id, withBolus: true, now: now)
+        let later = now.addingTimeInterval(300)
+        state.appOpened(now: later)
+        let notGiven = CarbWidget.Outcome.bolusNotGiven(grams: 30, reason: "late", at: later)
+        let first = state.finish(id: id, notGiven)
+        #expect(first)
+        #expect(state.outcome == notGiven)
+        let second = state.finish(id: id, .bolused(grams: 30, units: 3.1, at: later))
+        #expect(!second, "Only the first result counts")
+        #expect(state.outcome == notGiven)
+    }
+
+    @Test("A stray old button does not hide what happened to a bolus") func strayTapKeepsResult() throws {
+        let results: [CarbWidget.Outcome] = [
+            .bolused(grams: 30, units: 3.1, at: now),
+            .bolusNotGiven(grams: 30, reason: "late", at: now),
+            .bolusUnknown(grams: 30, units: 3.1, at: now)
+        ]
+        for result in results {
+            var state = CarbWidget.State()
+            state.outcome = result
+            state.reject(.failed(message: "expired", at: now))
+            #expect(state.outcome == result)
+        }
+    }
+
+    @Test("A changed dose comes back as a new choice") func reofferIsReadBack() throws {
+        store.choose { $0.select(30, offer: .dose(3.1), maxCarbs: nil, now: now) }
+        let old = try #require(store.state.selection)
+        _ = claim(old, after: 0)
+        store.update { $0.offerAgain(old, offer: .dose(2.9), now: now.addingTimeInterval(2)) }
+
+        let new = try #require(store.state.selection)
+        #expect(new.id != old.id && new.grams == 30)
+        #expect(new.offer == .dose(2.9) && new.doseChanged == true)
+        #expect(new.selectedAt == now.addingTimeInterval(2))
+        #expect(store.state.saving == nil && !store.state.unsettledBolus)
+        #expect(claim(old, after: 3) == .alreadyClaimed)
+
+        // Once the new choice is used too, the first one, still in the extension's storage, must stay closed.
+        #expect(claim(new, after: 4) == .claimed(new))
+        store.update { $0.finish(id: new.id, .bolused(grams: 30, units: 2.9, at: now.addingTimeInterval(5))) }
+        #expect(store.state.selection == nil)
+        #expect(claim(old, after: 6) == .expired)
+        #expect(store.state.saving == nil)
+    }
+
+    @Test("A newer choice replaces a changed dose") func newerChoiceWins() throws {
+        store.choose { $0.select(30, offer: .dose(3.1), maxCarbs: nil, now: now) }
+        let old = try #require(store.state.selection)
+        _ = claim(old, after: 0)
+        store.update { $0.offerAgain(old, offer: .dose(2.9), now: now.addingTimeInterval(2)) }
+        let reoffer = try #require(store.state.selection)
+        store.choose { $0.select(15, offer: .dose(1.5), maxCarbs: nil, now: now.addingTimeInterval(3)) }
+        #expect(store.state.selection?.grams == 15)
+        #expect(claim(reoffer, after: 4) == .superseded)
+        #expect(store.state.selection == nil)
+    }
+
+    @Test("Values stored by an older build still decode") func oldStoredValuesDecode() throws {
+        let state = try JSONDecoder().decode(CarbWidget.State.self, from: Data("""
+        {"saving":{"id":"a","grams":30,"startedAt":0},"lastClaimedID":"a","closedSelectionID":"a",
+        "selection":{"id":"b","grams":15,"selectedAt":0},"outcome":{"logged":{"grams":30,"at":0}}}
+        """.utf8))
+        #expect(state.saving?.grams == 30 && state.saving?.units == nil)
+        #expect(state.selection?.grams == 15 && state.selection?.offer == nil)
+        #expect(state.lastClaimedID == "a" && state.closedSelectionID == "a")
+        #expect(state.outcome == .logged(grams: 30, at: Date(timeIntervalSinceReferenceDate: 0)))
+        #expect(!state.unsettledBolus && state.reoffer == nil)
+        #expect(try JSONDecoder().decode(CarbWidget.State.self, from: Data("{}".utf8)) == CarbWidget.State())
+
+        let snapshot = try JSONDecoder().decode(CarbWidget.Snapshot.self, from: Data("""
+        {"units":"mg/dL","high":180,"low":70,"target":100,"colorScheme":"staticColor","maxCarbs":250}
+        """.utf8))
+        #expect(snapshot.maxCarbs == 250 && snapshot.doses == nil)
+    }
+
+    // State decodes by hand, so a field left out there would be lost without this.
+    @Test("Every stored field survives storage") func stateRoundTrip() throws {
+        let choice = CarbWidget.Selection(id: "a", grams: 30, selectedAt: now, offer: .dose(3.1), doseChanged: true)
+        let outcomes: [CarbWidget.Outcome] = [
+            .bolused(grams: 30, units: 3.1, at: now),
+            .bolusNotGiven(grams: 30, reason: "late", at: now),
+            .bolusUnknown(grams: 30, units: 3.1, at: now)
+        ]
+        for outcome in outcomes {
+            var state = CarbWidget.State()
+            state.selection = choice
+            state.saving = CarbWidget.Saving(id: "b", grams: 45, startedAt: now, units: 4.55)
+            state.outcome = outcome
+            state.lastClaimedID = "c"
+            state.finishedID = "d"
+            state.closedSelectionID = "e"
+            state.unsettledBolus = true
+            state.reoffer = choice
+            let decoded = try JSONDecoder().decode(CarbWidget.State.self, from: JSONEncoder().encode(state))
+            #expect(decoded == state)
+        }
+        var snapshot = CarbWidget.Snapshot(
+            reading: nil, units: "mg/dL", high: 180, low: 70, target: 100, colorScheme: "staticColor", maxCarbs: 250
+        )
+        snapshot.doses = [15: .dose(1.55), 30: BolusOffer.none(.maxIOB)]
+        #expect(try JSONDecoder().decode(CarbWidget.Snapshot.self, from: JSONEncoder().encode(snapshot)) == snapshot)
+    }
+}
+
+@Suite("Carb widget: logging with a bolus") struct CarbWidgetBolusLoggerTests {
+    /// Records calls in order, and holds a clock the fakes can move.
+    private final class Recorder: @unchecked Sendable {
+        private let lock = NSLock()
+        private var storedCalls: [String] = []
+        private var storedUnits: [Decimal] = []
+        private var elapsed: TimeInterval = 0
+        let start = Date()
+
+        var calls: [String] { lock.withLock { storedCalls } }
+        var units: [Decimal] { lock.withLock { storedUnits } }
+        var now: Date { lock.withLock { start.addingTimeInterval(elapsed) } }
+        func call(_ name: String) { lock.withLock { storedCalls.append(name) } }
+        func deliver(_ units: Decimal) { lock.withLock { storedUnits.append(units) } }
+        func advance(_ seconds: TimeInterval) { lock.withLock { elapsed += seconds } }
+    }
+
+    private struct TestError: Error {}
+
+    private let store = CarbWidget.Store(defaults: UserDefaults(suiteName: "BolusOfferTests.\(UUID().uuidString)")!)
+    private let recorder = Recorder()
+
+    private func logger(
+        fresh: BolusOffer = .dose(3.1),
+        maxCarbs: Decimal = 250,
+        ready: @escaping () async throws -> Void = {},
+        duringDose: @escaping () -> Void = {},
+        duringSave: @escaping () throws -> Void = {},
+        bolus: @escaping (@escaping (BolusResult) -> Void) async -> Void = { $0(.started) }
+    ) -> CarbWidgetLogger {
+        CarbWidgetLogger(
+            store: store,
+            waitUntilReady: ready,
+            maxCarbs: { maxCarbs },
+            dose: { [recorder] _ in
+                recorder.call("dose")
+                duringDose()
+                return fresh
+            },
+            save: { [recorder] _, _ in
+                recorder.call("saveCarbs")
+                try duringSave()
+            },
+            bolus: { [recorder] units, report in
+                recorder.call("bolus")
+                recorder.deliver(units)
+                await bolus(report)
+            },
+            currentDate: { [recorder] in recorder.now }
+        )
+    }
+
+    private func choose(_ grams: Int = 30, _ offer: BolusOffer? = .dose(3.1)) throws -> String {
+        store.choose { $0.select(grams, offer: offer, maxCarbs: nil, now: recorder.now) }
+        return try #require(store.state.selection?.id)
+    }
+
+    private var failure: String? {
+        if case let .failed(message, _) = store.state.outcome { return message }
+        return nil
+    }
+
+    private var notGivenReason: String? {
+        if case let .bolusNotGiven(30, reason, _) = store.state.outcome { return reason }
+        return nil
+    }
+
+    private var isUnknown: Bool {
+        if case .bolusUnknown(30, 3.1, _) = store.state.outcome { return true }
+        return false
+    }
+
+    @Test("Dose is checked, then carbs are saved, then the bolus is given") func runsInOrder() async throws {
+        let id = try choose()
+        await logger().log(selectionID: id, withBolus: true, tappedAt: recorder.now)
+        #expect(recorder.calls == ["dose", "saveCarbs", "bolus"])
+        #expect(recorder.units == [3.1])
+        #expect(store.state.outcome == .bolused(grams: 30, units: 3.1, at: recorder.now))
+        #expect(store.state.saving == nil && !store.state.unsettledBolus)
+    }
+
+    @Test("Carbs only never works out or gives a bolus") func carbsOnlyNeverBoluses() async throws {
+        let id = try choose()
+        await logger().log(selectionID: id, withBolus: false, tappedAt: recorder.now)
+        #expect(recorder.calls == ["saveCarbs"])
+        #expect(store.state.outcome == .logged(grams: 30, at: recorder.now))
+    }
+
+    @Test("A refused dose saves nothing, gives nothing and says why", arguments: allReasons)
+    func refusalTouchesNothing(reason: BolusOffer.Reason) async throws {
+        let id = try choose()
+        await logger(fresh: BolusOffer.none(reason)).log(selectionID: id, withBolus: true, tappedAt: recorder.now)
+        #expect(recorder.calls == ["dose"])
+        #expect(failure?.contains(reason.text) == true)
+        #expect(store.state.saving == nil && !store.state.unsettledBolus)
+    }
+
+    @Test("Over max carbs saves nothing and gives nothing") func overMaxCarbs() async throws {
+        let id = try choose()
+        await logger(maxCarbs: 20).log(selectionID: id, withBolus: true, tappedAt: recorder.now)
+        #expect(recorder.calls.isEmpty)
+        #expect(failure != nil && !store.state.unsettledBolus)
+    }
+
+    @Test("A changed dose is shown again instead of given", arguments: [Decimal(2.9), Decimal(3.15)])
+    func changedDoseAsksAgain(fresh: Decimal) async throws {
+        let id = try choose()
+        let logger = logger(fresh: .dose(fresh))
+        await logger.log(selectionID: id, withBolus: true, tappedAt: recorder.now)
+        #expect(recorder.calls == ["dose"])
+        let offered = try #require(store.state.liveSelection(at: recorder.now))
+        #expect(offered.offer == .dose(fresh) && offered.doseChanged == true && offered.id != id)
+        #expect(store.state.outcome == nil && !store.state.unsettledBolus)
+
+        await logger.log(selectionID: id, withBolus: true, tappedAt: recorder.now)
+        await logger.log(selectionID: id, withBolus: false, tappedAt: recorder.now)
+        #expect(recorder.calls == ["dose"])
+        #expect(store.state.selection == offered)
+
+        await logger.log(selectionID: offered.id, withBolus: true, tappedAt: recorder.now)
+        #expect(recorder.calls == ["dose", "dose", "saveCarbs", "bolus"])
+        #expect(recorder.units == [fresh])
+    }
+
+    @Test("A changed dose worked out too late is not offered") func changedDoseTooLate() async throws {
+        let id = try choose()
+        await logger(fresh: .dose(2.9), duringDose: { [recorder] in recorder.advance(25) })
+            .log(selectionID: id, withBolus: true, tappedAt: recorder.now)
+        #expect(recorder.calls == ["dose"])
+        #expect(store.state.selection == nil && failure != nil)
+    }
+
+    @Test("Many taps on either button give one entry and one bolus") func doubleTapGivesOnce() async throws {
+        let id = try choose()
+        let tappedAt = recorder.now
+        let logger = logger(bolus: { report in
+            try? await Task.sleep(for: .milliseconds(20))
+            report(.started)
+        })
+        await withTaskGroup(of: Void.self) { group in
+            for _ in 0 ..< 20 { group.addTask { await logger.log(selectionID: id, withBolus: true, tappedAt: tappedAt) } }
+        }
+        await logger.log(selectionID: id, withBolus: true, tappedAt: recorder.now)
+        await logger.log(selectionID: id, withBolus: false, tappedAt: recorder.now)
+        #expect(recorder.calls == ["dose", "saveCarbs", "bolus"])
+        #expect(store.state.outcome == .bolused(grams: 30, units: 3.1, at: recorder.now))
+    }
+
+    @Test("If the carbs fail to save, no bolus is given") func carbsFailStopsBolus() async throws {
+        let id = try choose()
+        await logger(duringSave: { throw TestError() }).log(selectionID: id, withBolus: true, tappedAt: recorder.now)
+        #expect(recorder.calls == ["dose", "saveCarbs"])
+        #expect(failure != nil && !store.state.unsettledBolus)
+    }
+
+    @Test("Beta resuming too late after the save gives no bolus and says so") func lateAfterSave() async throws {
+        let id = try choose()
+        await logger(duringSave: { [recorder] in recorder.advance(25) })
+            .log(selectionID: id, withBolus: true, tappedAt: recorder.now)
+        #expect(recorder.calls == ["dose", "saveCarbs"])
+        #expect(notGivenReason != nil)
+        #expect(!store.state.unsettledBolus)
+    }
+
+    @Test("The same is said when opening Beta is what resumed it") func lateAfterSaveAndOpened() async throws {
+        let id = try choose()
+        await logger(duringSave: { [recorder, store] in
+            recorder.advance(300)
+            store.update { $0.appOpened(now: recorder.now) }
+        }).log(selectionID: id, withBolus: true, tappedAt: recorder.now)
+        #expect(recorder.calls == ["dose", "saveCarbs"])
+        #expect(notGivenReason != nil)
+    }
+
+    @Test("A start too slow before the save touches nothing") func lateBeforeSave() async throws {
+        let id = try choose()
+        await logger(ready: { [recorder] in recorder.advance(25) })
+            .log(selectionID: id, withBolus: true, tappedAt: recorder.now)
+        #expect(!recorder.calls.contains("saveCarbs") && !recorder.calls.contains("bolus"))
+        #expect(failure != nil && !store.state.unsettledBolus)
+    }
+
+    @Test("Not given is settled; unknown is not") func notGivenAndUnknown() async throws {
+        await logger(bolus: { $0(.notGiven(reason: "pump said no")) })
+            .log(selectionID: try choose(), withBolus: true, tappedAt: recorder.now)
+        #expect(notGivenReason == "pump said no")
+        #expect(!store.state.unsettledBolus)
+
+        recorder.advance(1)
+        await logger(bolus: { $0(.unknown) }).log(selectionID: try choose(), withBolus: true, tappedAt: recorder.now)
+        #expect(isUnknown && store.state.unsettledBolus)
+
+        store.update { $0.appOpened(now: recorder.now) }
+        recorder.advance(1)
+        await logger(bolus: { _ in }).log(selectionID: try choose(), withBolus: true, tappedAt: recorder.now)
+        #expect(isUnknown && store.state.unsettledBolus, "No report at all is unknown")
+        #expect(recorder.units.count == 3, "Never sent again by itself")
+    }
+
+    @Test("The result shows as soon as it is reported, and only the first counts") func reportsBeforeBolusReturns() async throws {
+        let id = try choose()
+        await logger(bolus: { [recorder, store] report in
+            report(.started)
+            #expect(store.state.outcome == .bolused(grams: 30, units: 3.1, at: recorder.now))
+            #expect(!store.state.unsettledBolus)
+            report(.unknown)
+            // A new choice hides the result; returning late must not then turn it into "not confirmed".
+            recorder.advance(5)
+            store.choose { $0.select(15, offer: nil, maxCarbs: nil, now: recorder.now) }
+        }).log(selectionID: id, withBolus: true, tappedAt: recorder.now)
+        #expect(store.state.selection?.grams == 15)
+        #expect(!isUnknown && !store.state.unsettledBolus)
+    }
+
+    @Test("If Beta cannot start, nothing was given") func failedStartIsCertain() async throws {
+        let id = try choose()
+        await logger(ready: { throw TestError() }).log(selectionID: id, withBolus: true, tappedAt: recorder.now)
+        #expect(recorder.calls.isEmpty)
+        #expect(failure != nil && !store.state.unsettledBolus)
+    }
+}

@@ -1,20 +1,22 @@
 import Foundation
 
-/// Rules and shared state for the Home Screen carb widget (docs/plans/2026-12-22-carb-widget-design.md).
+/// Rules and shared state for the Home Screen carb widget (docs/plans/2026-12-22-carb-widget-design.md), and for the
+/// bolus it can give with the carbs (docs/plans/2026-12-22-widget-bolus-design.md).
 /// Compiled into both the app and the LiveActivity widget extension. Choosing an amount runs in the extension, so
 /// it does not wait for the app to wake; logging runs in the app.
 ///
 /// Logged carbs feed the insulin algorithm, so a tap that is late, repeated or aimed at an amount that is no
-/// longer selected must log nothing. The widget never suggests or delivers a bolus.
+/// longer selected must log nothing. A bolus is only ever the dose shown on the button that was tapped, and is never
+/// said to be "not given" unless that is certain.
 enum CarbWidget {
     static let kind = "CarbWidget"
     static let presets = [15, 30, 45, 60]
-    static let selectionLifetime: TimeInterval = 10
+    static let selectionLifetime: TimeInterval = 30
     static let staleAfter: TimeInterval = 10 * 60
     /// A save that has not reported back by now is shown as "check Beta", never as logged.
     static let savingLimit: TimeInterval = 30
-    /// A save may only begin this soon after its claim. Kept below `savingLimit`, so carbs can never arrive late
-    /// behind a widget that has already offered a new choice.
+    /// A save or a bolus may only begin this soon after its claim. Kept below `savingLimit`, so neither can arrive
+    /// late behind a widget that has already offered a new choice.
     static let saveStartLimit: TimeInterval = 25
     static let outcomeLifetime: TimeInterval = 10 * 60
     /// A change is only shown between readings at most this far apart.
@@ -55,6 +57,8 @@ extension CarbWidget {
         var target: Decimal
         var colorScheme: String
         var maxCarbs: Decimal
+        /// The bolus for each preset, worked out ahead by the app. Optional, so a snapshot from an older build decodes.
+        var doses: [Int: BolusOffer]?
     }
 
     static func glucoseText(_ mgdL: Int, units: String) -> String {
@@ -95,6 +99,10 @@ extension CarbWidget {
         var id: String
         var grams: Int
         var selectedAt: Date
+        /// The bolus shown with these carbs, fixed when they were chosen.
+        var offer: BolusOffer?
+        /// True when the app made this choice itself, because the dose moved before it could be given.
+        var doseChanged: Bool?
 
         func isLive(at now: Date) -> Bool {
             let age = now.timeIntervalSince(selectedAt)
@@ -106,6 +114,8 @@ extension CarbWidget {
         var id: String
         var grams: Int
         var startedAt: Date
+        /// The bolus being given with the carbs, nil for carbs only.
+        var units: Decimal?
 
         func isOverdue(at now: Date) -> Bool {
             let age = now.timeIntervalSince(startedAt)
@@ -115,11 +125,21 @@ extension CarbWidget {
 
     enum Outcome: Codable, Equatable {
         case logged(grams: Int, at: Date)
+        /// Nothing was logged and no bolus was given.
         case failed(message: String, at: Date)
+        /// Carbs logged and the bolus started.
+        case bolused(grams: Int, units: Decimal, at: Date)
+        /// Carbs logged, and it is certain that no bolus was given.
+        case bolusNotGiven(grams: Int, reason: String, at: Date)
+        /// Carbs logged, but the bolus may or may not have been given.
+        case bolusUnknown(grams: Int, units: Decimal, at: Date)
 
         var date: Date {
             switch self {
-            case let .failed(_, date),
+            case let .bolused(_, _, date),
+                 let .bolusNotGiven(_, _, date),
+                 let .bolusUnknown(_, _, date),
+                 let .failed(_, date),
                  let .logged(_, date): return date
             }
         }
@@ -130,7 +150,7 @@ extension CarbWidget {
         /// A second tap on a "Log" that has already been taken: nothing to do and nothing to report.
         case alreadyClaimed
         case expired
-        /// The button showed an amount that is no longer the selected one.
+        /// The button showed an amount, or a bolus, that is no longer the one on offer.
         case superseded
     }
 
@@ -139,63 +159,135 @@ extension CarbWidget {
         var saving: Saving?
         var outcome: Outcome?
         var lastClaimedID: String?
+        /// The last claim whose result was recorded, so that only the first result counts.
+        var finishedID: String?
         /// The last selection a tap on "Log" used up, whether or not it was logged.
         var closedSelectionID: String?
+        /// A bolus was claimed and its result is not known. No other bolus is offered until it is, or Beta is opened.
+        var unsettledBolus = false
+        /// A choice the app made because the dose changed. Kept apart from `selection`, which the extension writes.
+        var reoffer: Selection?
 
         /// The amount "Log" may offer. None while a save is running, even if a choice slipped in beside it.
         func liveSelection(at now: Date) -> Selection? {
             guard !isSaving(at: now) else { return nil }
-            return selection.flatMap { $0.isLive(at: now) ? $0 : nil }
+            guard var live = selection, live.isLive(at: now) else { return nil }
+            live.offer = allowed(live.offer)
+            return live
         }
 
         func isSaving(at now: Date) -> Bool {
             saving.map { !$0.isOverdue(at: now) } ?? false
         }
 
-        /// `maxCarbs` is nil until the app has written its first snapshot; `claim`'s caller always enforces the live limit.
-        mutating func select(_ grams: Int, maxCarbs: Decimal?, now: Date) {
-            guard !isSaving(at: now), CarbWidget.isAllowed(grams, maxCarbs: maxCarbs) else { return }
-            selection = Selection(id: UUID().uuidString, grams: grams, selectedAt: now)
+        /// No dose may be shown while an earlier one is unaccounted for.
+        private func allowed(_ offer: BolusOffer?) -> BolusOffer? {
+            if unsettledBolus, case .dose = offer { return BolusOffer.none(.noData) }
+            return offer
         }
 
-        /// Takes the selection so that it can be logged once, whatever happens next.
-        mutating func claim(id: String, now: Date) -> Claim {
+        /// `maxCarbs` is nil until the app has written its first snapshot; `claim`'s caller always enforces the live limit.
+        mutating func select(_ grams: Int, offer: BolusOffer?, maxCarbs: Decimal?, now: Date) {
+            guard !isSaving(at: now), CarbWidget.isAllowed(grams, maxCarbs: maxCarbs) else { return }
+            selection = Selection(id: UUID().uuidString, grams: grams, selectedAt: now, offer: allowed(offer))
+        }
+
+        /// Takes the selection so that it can be used once, whatever happens next.
+        mutating func claim(id: String, withBolus: Bool, now: Date) -> Claim {
             if id == lastClaimedID || isSaving(at: now) { return .alreadyClaimed }
             guard let current = selection else { return .expired }
             selection = nil
             closedSelectionID = current.id
             guard current.id == id else { return .superseded }
             guard current.isLive(at: now) else { return .expired }
+            var units: Decimal?
+            if withBolus {
+                guard case let .dose(shown) = allowed(current.offer) else { return .superseded }
+                units = shown
+                // Unsettled from the start: if Beta is killed at any point from here, it stays that way.
+                unsettledBolus = true
+            }
             lastClaimedID = id
-            saving = Saving(id: id, grams: current.grams, startedAt: now)
+            saving = Saving(id: id, grams: current.grams, startedAt: now, units: units)
             outcome = nil
             return .claimed(current)
         }
 
-        /// The last check before writing: this claim is still the current one, and still recent.
+        /// The last check before saving carbs, and again before a bolus: this claim is still the current one, and still recent.
         func maySave(id: String, now: Date) -> Bool {
             guard let saving, saving.id == id else { return false }
             let age = now.timeIntervalSince(saving.startedAt)
             return age >= 0 && age < CarbWidget.saveStartLimit
         }
 
-        /// Records how a claimed save ended. Ignored when that save is no longer the current one.
-        mutating func finish(id: String, _ outcome: Outcome) {
-            guard saving?.id == id else { return }
-            saving = nil
-            self.outcome = outcome
+        /// Ends a claim that wrote nothing because the dose had moved, and offers the new dose as a new choice.
+        mutating func offerAgain(_ selection: Selection, offer: BolusOffer, now: Date) {
+            guard let saving, saving.id == selection.id else { return }
+            if saving.units != nil { unsettledBolus = false }
+            self.saving = nil
+            finishedID = selection.id
+            reoffer = Selection(
+                id: UUID().uuidString, grams: selection.grams, selectedAt: now, offer: offer, doseChanged: true
+            )
         }
 
-        /// Explains a tap that claimed nothing, without hiding a save that is running or unaccounted for.
+        /// Records how a claimed save ended, and returns whether it counted. Only the first result does, and only
+        /// while no newer claim has been made. It still counts after `appOpened` has cleared an overdue save.
+        @discardableResult mutating func finish(id: String, _ outcome: Outcome) -> Bool {
+            guard id == lastClaimedID, id != finishedID else { return false }
+            finishedID = id
+            if case .bolusUnknown = outcome {
+                unsettledBolus = true
+            } else if saving?.units != nil {
+                unsettledBolus = false
+            }
+            saving = nil
+            self.outcome = outcome
+            return true
+        }
+
+        /// Explains a tap that claimed nothing, without hiding a save that is running or unaccounted for, or what
+        /// happened to a bolus.
         mutating func reject(_ outcome: Outcome) {
             guard saving == nil else { return }
-            self.outcome = outcome
+            switch self.outcome {
+            case .bolused,
+                 .bolusNotGiven,
+                 .bolusUnknown: return
+            case .failed,
+                 .logged,
+                 nil: self.outcome = outcome
+            }
+        }
+
+        /// Beta's own screens show what was really logged and given, so opening it settles a bolus that never reported
+        /// back. A save that is still running keeps its claim.
+        mutating func appOpened(now: Date) {
+            guard !isSaving(at: now) else { return }
+            saving = nil
+            unsettledBolus = false
         }
     }
 
     static func isAllowed(_ grams: Int, maxCarbs: Decimal?) -> Bool {
         guard grams > 0 else { return false }
         return maxCarbs.map { Decimal(grams) <= $0 } ?? true
+    }
+}
+
+extension CarbWidget.State {
+    /// By hand only so that `unsettledBolus` may be missing: failing to decode would forget which choices were used.
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        self.init()
+        selection = try values.decodeIfPresent(CarbWidget.Selection.self, forKey: .selection)
+        saving = try values.decodeIfPresent(CarbWidget.Saving.self, forKey: .saving)
+        outcome = try values.decodeIfPresent(CarbWidget.Outcome.self, forKey: .outcome)
+        lastClaimedID = try values.decodeIfPresent(String.self, forKey: .lastClaimedID)
+        finishedID = try values.decodeIfPresent(String.self, forKey: .finishedID)
+        closedSelectionID = try values.decodeIfPresent(String.self, forKey: .closedSelectionID)
+        unsettledBolus = try values.decodeIfPresent(Bool.self, forKey: .unsettledBolus) ?? false
+        reoffer = try values.decodeIfPresent(CarbWidget.Selection.self, forKey: .reoffer)
     }
 }
 
@@ -235,7 +327,11 @@ extension CarbWidget {
         var state: State {
             var state: State = read(Self.stateKey) ?? State()
             let selection: Selection? = read(Self.selectionKey)
-            state.selection = selection?.id == state.closedSelectionID ? nil : selection
+            // The newer of the extension's choice and the app's. The older one never comes back, even once the newer
+            // one is closed, so a choice already used cannot be used again.
+            var newest = selection
+            if let reoffer = state.reoffer, reoffer.selectedAt >= selection?.selectedAt ?? .distantPast { newest = reoffer }
+            state.selection = newest?.id == state.closedSelectionID ? nil : newest
             // A newer choice replaces the last result. A save that never reported back stays visible.
             if let selection, let outcome = state.outcome, selection.selectedAt > outcome.date { state.outcome = nil }
             return state

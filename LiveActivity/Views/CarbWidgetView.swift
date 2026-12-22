@@ -172,6 +172,14 @@ struct CarbWidgetView: View {
                     .lineLimit(1).minimumScaleFactor(0.7)
             case let .failed(message, _):
                 warning(message)
+            case let .bolused(grams, units, _):
+                Text("Logged \(grams) g. Bolus \(units.formatted()) U started.")
+                    .font(.subheadline.weight(.semibold)).foregroundStyle(.green)
+                    .lineLimit(1).minimumScaleFactor(0.7)
+            case let .bolusNotGiven(grams, reason, _):
+                warning(String(localized: "Logged \(grams) g. Bolus NOT given: \(reason)"))
+            case let .bolusUnknown(grams, units, _):
+                warning(String(localized: "Logged \(grams) g. Bolus \(units.formatted()) U not confirmed. Check Beta."))
             }
         } else {
             Text("Choose carbs").font(.subheadline).foregroundStyle(.secondary)
