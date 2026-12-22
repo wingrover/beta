@@ -88,29 +88,18 @@ import Testing
         var state = CarbWidget.State()
         state.select(30, maxCarbs: 250, now: now)
         let shown = try #require(state.selection?.id)
-        state.adjust(by: 10, maxCarbs: 250, now: now)
-        #expect(state.selection?.grams == 40)
+        state.select(45, maxCarbs: 250, now: now)
+        #expect(state.selection?.grams == 45)
         #expect(state.claim(id: shown, now: now) == .superseded)
         #expect(state.selection == nil)
     }
 
-    @Test("-/+ move in 10 g steps, restart the 10 seconds and clear at zero") func customAmount() {
+    @Test("Choosing another amount restarts the 10 seconds") func chooseAgain() {
         var state = CarbWidget.State()
-        state.adjust(by: 10, maxCarbs: 250, now: now)
-        #expect(state.selection?.grams == 10)
-        state.adjust(by: 10, maxCarbs: 250, now: now.addingTimeInterval(9))
-        #expect(state.selection?.grams == 20)
-        #expect(state.liveSelection(at: now.addingTimeInterval(18)) != nil)
-        state.adjust(by: -10, maxCarbs: 250, now: now.addingTimeInterval(10))
-        state.adjust(by: -10, maxCarbs: 250, now: now.addingTimeInterval(10))
-        #expect(state.selection == nil)
-    }
-
-    @Test("-/+ after expiry starts again from zero") func adjustAfterExpiry() {
-        var state = CarbWidget.State()
-        state.select(60, maxCarbs: 250, now: now)
-        state.adjust(by: 10, maxCarbs: 250, now: now.addingTimeInterval(11))
-        #expect(state.selection?.grams == 10)
+        state.select(15, maxCarbs: 250, now: now)
+        state.select(30, maxCarbs: 250, now: now.addingTimeInterval(9))
+        #expect(state.liveSelection(at: now.addingTimeInterval(18))?.grams == 30)
+        #expect(state.liveSelection(at: now.addingTimeInterval(19)) == nil)
     }
 
     @Test("Amounts over max carbs cannot be chosen") func maxCarbsWhenChoosing() {
@@ -118,10 +107,11 @@ import Testing
         state.select(45, maxCarbs: 40, now: now)
         #expect(state.selection == nil)
         state.select(30, maxCarbs: 40, now: now)
-        state.adjust(by: 10, maxCarbs: 40, now: now)
-        #expect(state.selection?.grams == 40)
-        state.adjust(by: 10, maxCarbs: 40, now: now)
-        #expect(state.selection?.grams == 40)
+        #expect(state.selection?.grams == 30)
+        state.select(45, maxCarbs: 40, now: now)
+        #expect(state.selection?.grams == 30)
+        state.select(45, maxCarbs: 45, now: now)
+        #expect(state.selection?.grams == 45)
     }
 
     @Test("Nothing can be chosen while a save is running; an overdue save is not shown as logged") func whileSaving() throws {

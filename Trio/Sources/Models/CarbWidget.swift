@@ -9,7 +9,6 @@ import Foundation
 enum CarbWidget {
     static let kind = "CarbWidget"
     static let presets = [15, 30, 45, 60]
-    static let customStep = 10
     static let selectionLifetime: TimeInterval = 10
     static let staleAfter: TimeInterval = 10 * 60
     /// A save that has not reported back by now is shown as "check Beta", never as logged.
@@ -157,13 +156,6 @@ extension CarbWidget {
         mutating func select(_ grams: Int, maxCarbs: Decimal?, now: Date) {
             guard !isSaving(at: now), CarbWidget.isAllowed(grams, maxCarbs: maxCarbs) else { return }
             selection = Selection(id: UUID().uuidString, grams: grams, selectedAt: now)
-        }
-
-        /// -/+ move the current choice, or start from 0 g when nothing is chosen. Going to 0 g or below clears it.
-        mutating func adjust(by delta: Int, maxCarbs: Decimal?, now: Date) {
-            guard !isSaving(at: now) else { return }
-            let grams = (liveSelection(at: now)?.grams ?? 0) + delta
-            if grams <= 0 { selection = nil } else { select(grams, maxCarbs: maxCarbs, now: now) }
         }
 
         /// Takes the selection so that it can be logged once, whatever happens next.
