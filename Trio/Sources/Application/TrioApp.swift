@@ -3,6 +3,7 @@ import CoreData
 import Foundation
 import SwiftUI
 import Swinject
+import WidgetKit
 
 extension Notification.Name {
     static let initializationCompleted = Notification.Name("initializationCompleted")
@@ -83,6 +84,7 @@ extension Notification.Name {
         if #available(iOS 16.2, *) {
             _ = resolver.resolve(LiveActivityManager.self)!
         }
+        _ = resolver.resolve(CarbWidgetSnapshotWriter.self)!
         _ = resolver.resolve(IOBService.self)!
         _ = resolver.resolve(GlucoseAlertCoordinator.self)!
         _ = resolver.resolve(NotLoopingMonitor.self)!
@@ -201,6 +203,7 @@ extension Notification.Name {
                     cleanupOldData()
 
                     self.initState.complete = true
+                    AppReadiness.state = .ready
 
                     // Notifications handling
                     // Notify of completed initialization
@@ -223,6 +226,7 @@ extension Notification.Name {
 
                 await MainActor.run {
                     self.initState.error = true
+                    AppReadiness.state = .failed
                     Foundation.NotificationCenter.default.post(name: .initializationError, object: nil)
                 }
             }
@@ -304,6 +308,7 @@ extension Notification.Name {
     private func retryCoreDataInitialization() {
         showLoadingError = false
         initState.error = false
+        AppReadiness.state = .starting
         deferredInitialization()
     }
 
@@ -419,6 +424,7 @@ extension Notification.Name {
                 if initState.complete {
                     performCleanupIfNecessary()
                 }
+                settleCarbWidget()
             }
         }
     }
@@ -433,6 +439,12 @@ extension Notification.Name {
         }
 
         developmentBranchAlerter.alertIfNeeded()
+    }
+
+    /// Beta's own screens show what was really logged and given, so the carb widget may offer boluses again.
+    private func settleCarbWidget() {
+        guard let store = CarbWidget.Store.shared, store.appOpened(now: Date()) else { return }
+        WidgetCenter.shared.reloadTimelines(ofKind: CarbWidget.kind)
     }
 
     func configureTabBarAppearance() {

@@ -252,10 +252,6 @@
 		3B4BA7752D8DBD690069D5B8 /* LibreTransmitter.framework in Embed Frameworks */ = {isa = PBXBuildFile; fileRef = 3B4BA7602D8DBD690069D5B8 /* LibreTransmitter.framework */; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
 		3B4BA7762D8DBD690069D5B8 /* LibreTransmitterUI.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 3B4BA7612D8DBD690069D5B8 /* LibreTransmitterUI.framework */; };
 		3B4BA7772D8DBD690069D5B8 /* LibreTransmitterUI.framework in Embed Frameworks */ = {isa = PBXBuildFile; fileRef = 3B4BA7612D8DBD690069D5B8 /* LibreTransmitterUI.framework */; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
-		5E12FE0E2EBC0000000000B1 /* LibreLoop.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 5E12FE0E2EBC0000000000A1 /* LibreLoop.framework */; };
-		5E12FE0E2EBC0000000000C1 /* LibreLoop.framework in Embed Frameworks */ = {isa = PBXBuildFile; fileRef = 5E12FE0E2EBC0000000000A1 /* LibreLoop.framework */; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
-		5E12FE0E2EBC0000000000B2 /* LibreLoopUI.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 5E12FE0E2EBC0000000000A2 /* LibreLoopUI.framework */; };
-		5E12FE0E2EBC0000000000C2 /* LibreLoopUI.framework in Embed Frameworks */ = {isa = PBXBuildFile; fileRef = 5E12FE0E2EBC0000000000A2 /* LibreLoopUI.framework */; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
 		3B4BA7782D8DBD690069D5B8 /* MinimedKit.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 3B4BA7622D8DBD690069D5B8 /* MinimedKit.framework */; };
 		3B4BA7792D8DBD690069D5B8 /* MinimedKit.framework in Embed Frameworks */ = {isa = PBXBuildFile; fileRef = 3B4BA7622D8DBD690069D5B8 /* MinimedKit.framework */; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
 		3B4BA77A2D8DBD690069D5B8 /* MinimedKitUI.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 3B4BA7632D8DBD690069D5B8 /* MinimedKitUI.framework */; };
@@ -321,7 +317,6 @@
 		3BD6CE262DC24CFD00FA0472 /* pumphistory-24h-zoned.json in Resources */ = {isa = PBXBuildFile; fileRef = 3BD6CE252DC24CFD00FA0472 /* pumphistory-24h-zoned.json */; };
 		3BD9687C2D8DDD4600899469 /* SlideButton in Frameworks */ = {isa = PBXBuildFile; productRef = 3BD9687B2D8DDD4600899469 /* SlideButton */; };
 		5E12FE112EBC0000000000A2 /* LoopAlgorithm in Frameworks */ = {isa = PBXBuildFile; productRef = 5E12FE112EBC0000000000A1 /* LoopAlgorithm */; };
-		5E12FE112EBC0000000000B2 /* LibreCRKit in Frameworks */ = {isa = PBXBuildFile; productRef = 5E12FE112EBC0000000000B1 /* LibreCRKit */; };
 		3BD9687F2D8DDD8800899469 /* CryptoSwift in Frameworks */ = {isa = PBXBuildFile; productRef = 3BD9687E2D8DDD8800899469 /* CryptoSwift */; };
 		3BE2F1E82E030E2F009E2900 /* MealCobTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3BE2F1E72E030E2F009E2900 /* MealCobTests.swift */; };
 		3BE2F1EA2E031951009E2900 /* MealCobBucketingTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3BE2F1E92E031951009E2900 /* MealCobBucketingTests.swift */; };
@@ -411,6 +406,26 @@
 		6B1A8D2E2B156EEF00E76752 /* LiveActivityManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6B1A8D2D2B156EEF00E76752 /* LiveActivityManager.swift */; };
 		6BCF84DD2B16843A003AD46E /* LiveActitiyAttributes.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6BCF84DC2B16843A003AD46E /* LiveActitiyAttributes.swift */; };
 		6BCF84DE2B16843A003AD46E /* LiveActitiyAttributes.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6BCF84DC2B16843A003AD46E /* LiveActitiyAttributes.swift */; };
+		E596BAC319C8CA7357B1286A /* CarbWidgetSnapshotWriter.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3C0BDFBA3B846D429F8DBA78 /* CarbWidgetSnapshotWriter.swift */; };
+		9971CE0AC42627C599032159 /* CarbWidgetLogger.swift in Sources */ = {isa = PBXBuildFile; fileRef = 10D5A99FAB3F555846C50B9F /* CarbWidgetLogger.swift */; };
+		E16DC2C2DED8111FA87AB652 /* CarbWidgetIntents.swift in Sources */ = {isa = PBXBuildFile; fileRef = AE08E86FC6C8F13053F5BF1F /* CarbWidgetIntents.swift */; };
+		D83832FD1F247557F8A89BCE /* CarbWidgetIntents.swift in Sources */ = {isa = PBXBuildFile; fileRef = AE08E86FC6C8F13053F5BF1F /* CarbWidgetIntents.swift */; };
+		78F04EE8E5C7A418532C65E8 /* CarbWidgetTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AE7236FA955DE43D153C24BA /* CarbWidgetTests.swift */; };
+		64B8F748892C194EDC921686 /* WatchBolusMessage.swift in Sources */ = {isa = PBXBuildFile; fileRef = EBA17039ADBD27D0F3CB1A24 /* WatchBolusMessage.swift */; };
+		103D291BA9D208DABD445347 /* WatchBolusLedger.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3C28C5F2C481C9ECCEDA1CF4 /* WatchBolusLedger.swift */; };
+		C1DA5EBB8915D4BB6A23FC4E /* WatchBolusService.swift in Sources */ = {isa = PBXBuildFile; fileRef = DB845EC808BCD4855ADFEEE6 /* WatchBolusService.swift */; };
+		73A4C0BB549B03187863DFBA /* WatchBolusLive.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6F4F7CB84D81C4B0D281EAC6 /* WatchBolusLive.swift */; };
+		47D8C2843FD7BE96DA419A3B /* WatchBolusHelpers.swift in Sources */ = {isa = PBXBuildFile; fileRef = 16DC2B15CB3448C8A62031B6 /* WatchBolusHelpers.swift */; };
+		C6E5B595EC92E316D896D138 /* WatchBolusTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 73AE54E6DA86A54010B83BBA /* WatchBolusTests.swift */; };
+		C164AFAD92480C5EAE02FBDE /* AppReadiness.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7044733EF162F6CB92C6601E /* AppReadiness.swift */; };
+		48B94F200B5732F1DE93C90B /* CarbWidget.swift in Sources */ = {isa = PBXBuildFile; fileRef = D682221BAFB51FAB61E621DF /* CarbWidget.swift */; };
+		A21ADF94A335C5465077C4C9 /* CarbWidget.swift in Sources */ = {isa = PBXBuildFile; fileRef = D682221BAFB51FAB61E621DF /* CarbWidget.swift */; };
+		A89CEFE84E646A6A548A271E /* QuickMeal.swift in Sources */ = {isa = PBXBuildFile; fileRef = C218F6FB7C9F386F6D7AAA22 /* QuickMeal.swift */; };
+		7C4E19D3A85B2F06E1D94B3A /* BolusOfferLive.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A9D03E7C1F84B62D70E8C15 /* BolusOfferLive.swift */; };
+		98861B1BE32F7A772BBF1437 /* BolusOffer.swift in Sources */ = {isa = PBXBuildFile; fileRef = C262DD35699AF3D77FF1BFA2 /* BolusOffer.swift */; };
+		41BACA5FB7CAF8B8D640DDF5 /* BolusOffer.swift in Sources */ = {isa = PBXBuildFile; fileRef = C262DD35699AF3D77FF1BFA2 /* BolusOffer.swift */; };
+		B1C0FE0400FFBED7C98364FC /* BolusOfferTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4BF207D9E2F81ACD0706181C /* BolusOfferTests.swift */; };
+		C66809FDADC3B51CF80291C6 /* QuickMealTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6745613C8B298AE22334AF24 /* QuickMealTests.swift */; };
 		6EADD581738D64431902AC0A /* (null) in Sources */ = {isa = PBXBuildFile; };
 		71D44AAB2CA5F5EA0036EE9E /* AlertPermissionsChecker.swift in Sources */ = {isa = PBXBuildFile; fileRef = 71D44AAA2CA5F5EA0036EE9E /* AlertPermissionsChecker.swift */; };
 		72F1BD388F42FCA6C52E4500 /* ConfigEditorProvider.swift in Sources */ = {isa = PBXBuildFile; fileRef = 44080E4709E3AE4B73054563 /* ConfigEditorProvider.swift */; };
@@ -1049,8 +1064,6 @@
 				3B4BA7852D8DBD690069D5B8 /* RileyLinkKit.framework in Embed Frameworks */,
 				3B4BA7752D8DBD690069D5B8 /* LibreTransmitter.framework in Embed Frameworks */,
 				3B4BA7772D8DBD690069D5B8 /* LibreTransmitterUI.framework in Embed Frameworks */,
-				5E12FE0E2EBC0000000000C1 /* LibreLoop.framework in Embed Frameworks */,
-				5E12FE0E2EBC0000000000C2 /* LibreLoopUI.framework in Embed Frameworks */,
 				3B4BA77B2D8DBD690069D5B8 /* MinimedKitUI.framework in Embed Frameworks */,
 				3B4BA7832D8DBD690069D5B8 /* RileyLinkBLEKit.framework in Embed Frameworks */,
 				CE95BF642BA771BE00DC3DE3 /* LoopTestingKit.framework in Embed Frameworks */,
@@ -1356,8 +1369,6 @@
 		3B4BA75F2D8DBD690069D5B8 /* G7SensorKitUI.framework */ = {isa = PBXFileReference; explicitFileType = wrapper.framework; path = G7SensorKitUI.framework; sourceTree = BUILT_PRODUCTS_DIR; };
 		3B4BA7602D8DBD690069D5B8 /* LibreTransmitter.framework */ = {isa = PBXFileReference; explicitFileType = wrapper.framework; path = LibreTransmitter.framework; sourceTree = BUILT_PRODUCTS_DIR; };
 		3B4BA7612D8DBD690069D5B8 /* LibreTransmitterUI.framework */ = {isa = PBXFileReference; explicitFileType = wrapper.framework; path = LibreTransmitterUI.framework; sourceTree = BUILT_PRODUCTS_DIR; };
-		5E12FE0E2EBC0000000000A1 /* LibreLoop.framework */ = {isa = PBXFileReference; explicitFileType = wrapper.framework; path = LibreLoop.framework; sourceTree = BUILT_PRODUCTS_DIR; };
-		5E12FE0E2EBC0000000000A2 /* LibreLoopUI.framework */ = {isa = PBXFileReference; explicitFileType = wrapper.framework; path = LibreLoopUI.framework; sourceTree = BUILT_PRODUCTS_DIR; };
 		3B4BA7622D8DBD690069D5B8 /* MinimedKit.framework */ = {isa = PBXFileReference; explicitFileType = wrapper.framework; path = MinimedKit.framework; sourceTree = BUILT_PRODUCTS_DIR; };
 		3B4BA7632D8DBD690069D5B8 /* MinimedKitUI.framework */ = {isa = PBXFileReference; explicitFileType = wrapper.framework; path = MinimedKitUI.framework; sourceTree = BUILT_PRODUCTS_DIR; };
 		3B4BA7672D8DBD690069D5B8 /* RileyLinkBLEKit.framework */ = {isa = PBXFileReference; explicitFileType = wrapper.framework; path = RileyLinkBLEKit.framework; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -1493,6 +1504,24 @@
 		6B1A8D252B14D91700E76752 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 		6B1A8D2D2B156EEF00E76752 /* LiveActivityManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LiveActivityManager.swift; sourceTree = "<group>"; };
 		6BCF84DC2B16843A003AD46E /* LiveActitiyAttributes.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LiveActitiyAttributes.swift; sourceTree = "<group>"; };
+		5B4BD85BE00E8ACA7DCECB04 /* LiveActivity.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = LiveActivity.entitlements; sourceTree = "<group>"; };
+		3C0BDFBA3B846D429F8DBA78 /* CarbWidgetSnapshotWriter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CarbWidgetSnapshotWriter.swift; sourceTree = "<group>"; };
+		10D5A99FAB3F555846C50B9F /* CarbWidgetLogger.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CarbWidgetLogger.swift; sourceTree = "<group>"; };
+		AE08E86FC6C8F13053F5BF1F /* CarbWidgetIntents.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CarbWidgetIntents.swift; sourceTree = "<group>"; };
+		AE7236FA955DE43D153C24BA /* CarbWidgetTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CarbWidgetTests.swift; sourceTree = "<group>"; };
+		EBA17039ADBD27D0F3CB1A24 /* WatchBolusMessage.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WatchBolusMessage.swift; sourceTree = "<group>"; };
+		3C28C5F2C481C9ECCEDA1CF4 /* WatchBolusLedger.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WatchBolusLedger.swift; sourceTree = "<group>"; };
+		DB845EC808BCD4855ADFEEE6 /* WatchBolusService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WatchBolusService.swift; sourceTree = "<group>"; };
+		6F4F7CB84D81C4B0D281EAC6 /* WatchBolusLive.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WatchBolusLive.swift; sourceTree = "<group>"; };
+		16DC2B15CB3448C8A62031B6 /* WatchBolusHelpers.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WatchBolusHelpers.swift; sourceTree = "<group>"; };
+		73AE54E6DA86A54010B83BBA /* WatchBolusTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WatchBolusTests.swift; sourceTree = "<group>"; };
+		7044733EF162F6CB92C6601E /* AppReadiness.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppReadiness.swift; sourceTree = "<group>"; };
+		D682221BAFB51FAB61E621DF /* CarbWidget.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CarbWidget.swift; sourceTree = "<group>"; };
+		C218F6FB7C9F386F6D7AAA22 /* QuickMeal.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = QuickMeal.swift; sourceTree = "<group>"; };
+		C262DD35699AF3D77FF1BFA2 /* BolusOffer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BolusOffer.swift; sourceTree = "<group>"; };
+		5A9D03E7C1F84B62D70E8C15 /* BolusOfferLive.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BolusOfferLive.swift; sourceTree = "<group>"; };
+		4BF207D9E2F81ACD0706181C /* BolusOfferTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BolusOfferTests.swift; sourceTree = "<group>"; };
+		6745613C8B298AE22334AF24 /* QuickMealTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = QuickMealTests.swift; sourceTree = "<group>"; };
 		71D44AAA2CA5F5EA0036EE9E /* AlertPermissionsChecker.swift */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.swift; path = AlertPermissionsChecker.swift; sourceTree = "<group>"; };
 		79BDA519C9B890FD9A5DFCF3 /* ISFEditorDataFlow.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = ISFEditorDataFlow.swift; sourceTree = "<group>"; };
 		7E22146D3DF4853786C78132 /* CarbRatioEditorDataFlow.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = CarbRatioEditorDataFlow.swift; sourceTree = "<group>"; };
@@ -2085,13 +2114,10 @@
 				CE95BF632BA771BE00DC3DE3 /* LoopTestingKit.framework in Frameworks */,
 				3B4BA7722D8DBD690069D5B8 /* G7SensorKitUI.framework in Frameworks */,
 				3B4BA7742D8DBD690069D5B8 /* LibreTransmitter.framework in Frameworks */,
-				5E12FE0E2EBC0000000000B1 /* LibreLoop.framework in Frameworks */,
-				5E12FE0E2EBC0000000000B2 /* LibreLoopUI.framework in Frameworks */,
 				3B4BA78C2D8DC0EC0069D5B8 /* ShareClientUI.framework in Frameworks */,
 				3B4BA77A2D8DBD690069D5B8 /* MinimedKitUI.framework in Frameworks */,
 				3BD9687C2D8DDD4600899469 /* SlideButton in Frameworks */,
 				5E12FE112EBC0000000000A2 /* LoopAlgorithm in Frameworks */,
-				5E12FE112EBC0000000000B2 /* LibreCRKit in Frameworks */,
 				3B4BA7782D8DBD690069D5B8 /* MinimedKit.framework in Frameworks */,
 				3B4BA7762D8DBD690069D5B8 /* LibreTransmitterUI.framework in Frameworks */,
 				3E54EF2C2E476DA40006F54D /* MedtrumKit.framework in Frameworks */,
@@ -2596,6 +2622,7 @@
 				DD7E1E30000000000000000A /* Telemetry */,
 				3811DEA525C9D88300A708ED /* UnlockManager */,
 				38E87406274F9AA500975559 /* UserNotifications */,
+				23E989A8B78012E88FCA6C6A /* WatchBolus */,
 				38E8754D275556E100975559 /* WatchManager */,
 			);
 			path = Services;
@@ -2696,6 +2723,7 @@
 			isa = PBXGroup;
 			children = (
 				38E4451D274DB04600EC9A94 /* AppDelegate.swift */,
+				7044733EF162F6CB92C6601E /* AppReadiness.swift */,
 				BD4ED4FC2CF9D5E8000EDC9C /* AppState.swift */,
 				3B0B4E6B2DE1439A005C6627 /* LockedResolver.swift */,
 				388E595B25AD948C0019842D /* TrioApp.swift */,
@@ -2756,8 +2784,6 @@
 				3B4BA75F2D8DBD690069D5B8 /* G7SensorKitUI.framework */,
 				3B4BA7602D8DBD690069D5B8 /* LibreTransmitter.framework */,
 				3B4BA7612D8DBD690069D5B8 /* LibreTransmitterUI.framework */,
-				5E12FE0E2EBC0000000000A1 /* LibreLoop.framework */,
-				5E12FE0E2EBC0000000000A2 /* LibreLoopUI.framework */,
 				3B4BA7622D8DBD690069D5B8 /* MinimedKit.framework */,
 				3B4BA7632D8DBD690069D5B8 /* MinimedKitUI.framework */,
 				3B4BA7672D8DBD690069D5B8 /* RileyLinkBLEKit.framework */,
@@ -2945,6 +2971,8 @@
 				3E705AFA2FF94FAB0007F96B /* BolusStatus.swift */,
 				38A9260425F012D8009E3739 /* CarbRatios.swift */,
 				38D0B3D825EC07C400CB6E88 /* CarbsEntry.swift */,
+				D682221BAFB51FAB61E621DF /* CarbWidget.swift */,
+				C218F6FB7C9F386F6D7AAA22 /* QuickMeal.swift */,
 				C1A0DE000000000000000005 /* CarbsEntry+LoopKit.swift */,
 				19D4E4EA29FC6A9F00351451 /* Charts.swift */,
 				DD6D67E32C9C253500660C9B /* ColorSchemeOption.swift */,
@@ -3145,6 +3173,18 @@
 			path = UserNotifications;
 			sourceTree = "<group>";
 		};
+		23E989A8B78012E88FCA6C6A /* WatchBolus */ = {
+			isa = PBXGroup;
+			children = (
+				16DC2B15CB3448C8A62031B6 /* WatchBolusHelpers.swift */,
+				3C28C5F2C481C9ECCEDA1CF4 /* WatchBolusLedger.swift */,
+				6F4F7CB84D81C4B0D281EAC6 /* WatchBolusLive.swift */,
+				DB845EC808BCD4855ADFEEE6 /* WatchBolusService.swift */,
+				EBA17039ADBD27D0F3CB1A24 /* WatchBolusMessage.swift */,
+			);
+			path = WatchBolus;
+			sourceTree = "<group>";
+		};
 		38E8754D275556E100975559 /* WatchManager */ = {
 			isa = PBXGroup;
 			children = (
@@ -3205,6 +3245,10 @@
 				38FCF3F825E902C20078B0D1 /* FileStorageTests.swift */,
 				BD11A000000000000000A002 /* AlertMuterTests.swift */,
 				C7DA23B64976670AC36D9E84 /* QuickPickTreatmentsTests.swift */,
+				AE7236FA955DE43D153C24BA /* CarbWidgetTests.swift */,
+				73AE54E6DA86A54010B83BBA /* WatchBolusTests.swift */,
+				4BF207D9E2F81ACD0706181C /* BolusOfferTests.swift */,
+				6745613C8B298AE22334AF24 /* QuickMealTests.swift */,
 				BD11A000000000000000A013 /* TandemKitAlertEmissionTests.swift */,
 				BD11A000000000000000A014 /* AlertColdStartReplayTests.swift */,
 				BD11A000000000000000A012 /* RileyLinkKitAlertEmissionTests.swift */,
@@ -3538,6 +3582,7 @@
 				6B1A8D1F2B14D91600E76752 /* LiveActivity.swift */,
 				6B1A8D232B14D91700E76752 /* Assets.xcassets */,
 				6B1A8D252B14D91700E76752 /* Info.plist */,
+				5B4BD85BE00E8ACA7DCECB04 /* LiveActivity.entitlements */,
 				DDCEBF5A2CC1B76400DF4C36 /* LiveActivity+Helper.swift */,
 			);
 			path = LiveActivity;
@@ -3610,6 +3655,8 @@
 			isa = PBXGroup;
 			children = (
 				B015AFE12E500000000D7351 /* BolusSafetyValidator.swift */,
+				C262DD35699AF3D77FF1BFA2 /* BolusOffer.swift */,
+				5A9D03E7C1F84B62D70E8C15 /* BolusOfferLive.swift */,
 			);
 			path = BolusSafety;
 			sourceTree = "<group>";
@@ -4029,6 +4076,16 @@
 			path = Treatments;
 			sourceTree = "<group>";
 		};
+		2D6BF9C416ECFA52064AB9C1 /* CarbWidget */ = {
+			isa = PBXGroup;
+			children = (
+				AE08E86FC6C8F13053F5BF1F /* CarbWidgetIntents.swift */,
+				10D5A99FAB3F555846C50B9F /* CarbWidgetLogger.swift */,
+				3C0BDFBA3B846D429F8DBA78 /* CarbWidgetSnapshotWriter.swift */,
+			);
+			path = CarbWidget;
+			sourceTree = "<group>";
+		};
 		CE1856F32ADC4835007E39C7 /* Carbs */ = {
 			isa = PBXGroup;
 			children = (
@@ -4042,6 +4099,7 @@
 			isa = PBXGroup;
 			children = (
 				DD4C57A42D73ADDA001BFF2C /* LiveActivity */,
+				2D6BF9C416ECFA52064AB9C1 /* CarbWidget */,
 				118DF7692C5ECBC60067FEB7 /* Override */,
 				110AEDE22C5193D100615CC9 /* Bolus */,
 				CE1856F32ADC4835007E39C7 /* Carbs */,
@@ -4836,7 +4894,6 @@
 				DD17A0282E3FE0BD008E1BF0 /* SwiftJWT */,
 				3E28F2AA2EB5337F00FB9EEB /* ConnectIQ */,
 				5E12FE112EBC0000000000A1 /* LoopAlgorithm */,
-				5E12FE112EBC0000000000B1 /* LibreCRKit */,
 			);
 			productName = Trio;
 			productReference = 388E595825AD948C0019842D /* Trio.app */;
@@ -5015,7 +5072,6 @@
 				DD868FD92E381E1C005D3308 /* XCRemoteSwiftPackageReference "Swift-JWT" */,
 				3E28F2A92EB5337F00FB9EEB /* XCRemoteSwiftPackageReference "connectiq-companion-app-sdk-ios" */,
 				5E12FE112EBC0000000000A0 /* XCLocalSwiftPackageReference "LoopAlgorithm" */,
-				5E12FE112EBC0000000000B0 /* XCLocalSwiftPackageReference "LibreCRKit" */,
 			);
 			productRefGroup = 388E595925AD948C0019842D /* Products */;
 			projectDirPath = "";
@@ -5851,6 +5907,19 @@
 				19F95FFA29F1102A00314DDC /* StatRootView.swift in Sources */,
 				0D9A5E34A899219C5C4CDFAF /* HistoryStateModel.swift in Sources */,
 				6BCF84DD2B16843A003AD46E /* LiveActitiyAttributes.swift in Sources */,
+				E596BAC319C8CA7357B1286A /* CarbWidgetSnapshotWriter.swift in Sources */,
+				9971CE0AC42627C599032159 /* CarbWidgetLogger.swift in Sources */,
+				64B8F748892C194EDC921686 /* WatchBolusMessage.swift in Sources */,
+				103D291BA9D208DABD445347 /* WatchBolusLedger.swift in Sources */,
+				C1DA5EBB8915D4BB6A23FC4E /* WatchBolusService.swift in Sources */,
+				73A4C0BB549B03187863DFBA /* WatchBolusLive.swift in Sources */,
+				47D8C2843FD7BE96DA419A3B /* WatchBolusHelpers.swift in Sources */,
+				D83832FD1F247557F8A89BCE /* CarbWidgetIntents.swift in Sources */,
+				C164AFAD92480C5EAE02FBDE /* AppReadiness.swift in Sources */,
+				A21ADF94A335C5465077C4C9 /* CarbWidget.swift in Sources */,
+				A89CEFE84E646A6A548A271E /* QuickMeal.swift in Sources */,
+				98861B1BE32F7A772BBF1437 /* BolusOffer.swift in Sources */,
+				7C4E19D3A85B2F06E1D94B3A /* BolusOfferLive.swift in Sources */,
 				195D80B92AF697F700D25097 /* DynamicSettingsProvider.swift in Sources */,
 				DD3F1F832D9DC78800DCE7B3 /* UnitSelectionStepView.swift in Sources */,
 				DD09D47D2C5986DA003FEA5D /* CalendarEventSettingsProvider.swift in Sources */,
@@ -6014,6 +6083,10 @@
 				38FCF3F925E902C20078B0D1 /* FileStorageTests.swift in Sources */,
 				BD11A001000000000000A002 /* AlertMuterTests.swift in Sources */,
 				6D58D168F03780DA23CB2E52 /* QuickPickTreatmentsTests.swift in Sources */,
+				78F04EE8E5C7A418532C65E8 /* CarbWidgetTests.swift in Sources */,
+				C6E5B595EC92E316D896D138 /* WatchBolusTests.swift in Sources */,
+				B1C0FE0400FFBED7C98364FC /* BolusOfferTests.swift in Sources */,
+				C66809FDADC3B51CF80291C6 /* QuickMealTests.swift in Sources */,
 				BD11A001000000000000A013 /* TandemKitAlertEmissionTests.swift in Sources */,
 				BD11A001000000000000A014 /* AlertColdStartReplayTests.swift in Sources */,
 				BD11A001000000000000A012 /* RileyLinkKitAlertEmissionTests.swift in Sources */,
@@ -6056,6 +6129,9 @@
 			buildActionMask = 2147483647;
 			files = (
 				6BCF84DE2B16843A003AD46E /* LiveActitiyAttributes.swift in Sources */,
+				E16DC2C2DED8111FA87AB652 /* CarbWidgetIntents.swift in Sources */,
+				48B94F200B5732F1DE93C90B /* CarbWidget.swift in Sources */,
+				41BACA5FB7CAF8B8D640DDF5 /* BolusOffer.swift in Sources */,
 				DDCEBF5B2CC1B76400DF4C36 /* LiveActivity+Helper.swift in Sources */,
 				6B1A8D1E2B14D91600E76752 /* LiveActivityBundle.swift in Sources */,
 				6B1A8D202B14D91600E76752 /* LiveActivity.swift in Sources */,
@@ -6407,10 +6483,12 @@
 		6B1A8D2A2B14D91800E76752 /* Debug */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
+				APP_GROUP_ID = "$(TRIO_APP_GROUP_ID)";
 				ASSETCATALOG_COMPILER_GENERATE_SWIFT_ASSET_SYMBOL_EXTENSIONS = YES;
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				ASSETCATALOG_COMPILER_WIDGET_BACKGROUND_COLOR_NAME = WidgetBackground;
 				CLANG_CXX_LANGUAGE_STANDARD = "gnu++20";
+				CODE_SIGN_ENTITLEMENTS = LiveActivity/LiveActivity.entitlements;
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
 				DEVELOPMENT_TEAM = "$(DEVELOPER_TEAM)";
@@ -6431,7 +6509,7 @@
 				PRODUCT_BUNDLE_IDENTIFIER = "$(BUNDLE_IDENTIFIER).LiveActivity";
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SKIP_INSTALL = YES;
-				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "DEBUG $(inherited)";
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "DEBUG WIDGET_EXTENSION $(inherited)";
 				SWIFT_EMIT_LOC_STRINGS = YES;
 				SWIFT_VERSION = 5.0;
 				TARGETED_DEVICE_FAMILY = "1,2";
@@ -6441,10 +6519,12 @@
 		6B1A8D2B2B14D91800E76752 /* Release */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
+				APP_GROUP_ID = "$(TRIO_APP_GROUP_ID)";
 				ASSETCATALOG_COMPILER_GENERATE_SWIFT_ASSET_SYMBOL_EXTENSIONS = YES;
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				ASSETCATALOG_COMPILER_WIDGET_BACKGROUND_COLOR_NAME = WidgetBackground;
 				CLANG_CXX_LANGUAGE_STANDARD = "gnu++20";
+				CODE_SIGN_ENTITLEMENTS = LiveActivity/LiveActivity.entitlements;
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
 				DEVELOPMENT_TEAM = "$(DEVELOPER_TEAM)";
@@ -6465,6 +6545,7 @@
 				PRODUCT_BUNDLE_IDENTIFIER = "$(BUNDLE_IDENTIFIER).LiveActivity";
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SKIP_INSTALL = YES;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "WIDGET_EXTENSION $(inherited)";
 				SWIFT_EMIT_LOC_STRINGS = YES;
 				SWIFT_VERSION = 5.0;
 				TARGETED_DEVICE_FAMILY = "1,2";
@@ -6824,10 +6905,6 @@
 			isa = XCLocalSwiftPackageReference;
 			relativePath = LoopAlgorithm;
 		};
-		5E12FE112EBC0000000000B0 /* XCLocalSwiftPackageReference "LibreCRKit" */ = {
-			isa = XCLocalSwiftPackageReference;
-			relativePath = LibreCRKit;
-		};
 /* End XCLocalSwiftPackageReference section */
 
 /* Begin XCSwiftPackageProductDependency section */
@@ -6885,11 +6962,6 @@
 			isa = XCSwiftPackageProductDependency;
 			package = 5E12FE112EBC0000000000A0 /* XCLocalSwiftPackageReference "LoopAlgorithm" */;
 			productName = LoopAlgorithm;
-		};
-		5E12FE112EBC0000000000B1 /* LibreCRKit */ = {
-			isa = XCSwiftPackageProductDependency;
-			package = 5E12FE112EBC0000000000B0 /* XCLocalSwiftPackageReference "LibreCRKit" */;
-			productName = LibreCRKit;
 		};
 /* End XCSwiftPackageProductDependency section */
 

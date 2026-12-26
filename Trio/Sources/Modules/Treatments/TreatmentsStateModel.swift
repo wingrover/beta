@@ -6,8 +6,23 @@ import LoopKit
 import Observation
 import SwiftUI
 import Swinject
+import UIKit
 
 extension Treatments {
+    /// The parts of Beta that working out and giving a dose needs, passed in so that they can be tested.
+    struct MealServices {
+        var now: () -> Date = { Date() }
+        let lastLoopDate: () -> Date
+        let roundBolus: (Decimal) -> Decimal
+        let simulate: (_ carbs: Decimal, _ bolus: Decimal, _ date: Date) async -> Determination?
+        /// See `BolusOfferService.mealScreenRefusal`.
+        let bolusRefusal: (_ units: Decimal, _ isTyped: Bool, _ determinedAt: Date?) async -> BolusOffer.Reason?
+        let storeCarbs: ([CarbsEntry]) async throws -> Void
+        let enactBolus: (_ amount: Double, _ report: @escaping (Bool, String) -> Void) async -> Void
+        let updateLoop: () async throws -> Void
+        let isGlucoseDataFresh: (Date?) -> Bool
+    }
+
     @Observable final class StateModel: BaseStateModel<Provider> {
         @ObservationIgnored @Injected() var unlockmanager: UnlockManager!
         @ObservationIgnored @Injected() var apsManager: APSManager!
@@ -19,6 +34,34 @@ extension Treatments {
         @ObservationIgnored @Injected() var glucoseStorage: GlucoseStorage!
         @ObservationIgnored @Injected() var determinationStorage: DeterminationStorage!
         @ObservationIgnored @Injected() var bolusCalculationManager: BolusCalculationManager!
+        @ObservationIgnored @Injected() var bolusOfferService: BolusOfferService!
+
+        @ObservationIgnored lazy var services: MealServices = {
+            let apsManager = self.apsManager!
+            let bolusOfferService = self.bolusOfferService!
+            let carbsStorage = self.carbsStorage!
+            let glucoseStorage = self.glucoseStorage!
+            return MealServices(
+                lastLoopDate: { apsManager.lastLoopDate },
+                roundBolus: { apsManager.roundBolus(amount: $0) },
+                simulate: { carbs, bolus, date in
+                    await apsManager.simulateDetermineBasal(
+                        simulatedCarbsAmount: carbs,
+                        simulatedBolusAmount: bolus,
+                        simulatedCarbsDate: date
+                    )
+                },
+                bolusRefusal: { units, isTyped, determinedAt in
+                    await bolusOfferService.mealScreenRefusal(units, isTyped: isTyped, determinedAt: determinedAt)
+                },
+                storeCarbs: { try await carbsStorage.storeCarbs($0, areFetchedFromRemote: false) },
+                enactBolus: { amount, report in
+                    await apsManager.enactBolus(amount: amount, isSMB: false, callback: report)
+                },
+                updateLoop: { try await apsManager.determineBasalSync() },
+                isGlucoseDataFresh: { glucoseStorage.isGlucoseDataFresh($0) }
+            )
+        }()
 
         var lowGlucose: Decimal = 70
         var highGlucose: Decimal = 180
@@ -77,7 +120,10 @@ extension Treatments {
         var basal: Decimal = 0
         var fattyMeals: Bool = false
         var fattyMealFactor: Decimal = 0
-        var useFattyMealCorrectionFactor: Bool = false
+        var useFattyMealCorrectionFactor: Bool = false {
+            didSet { if useFattyMealCorrectionFactor != oldValue { entryChanged() } }
+        }
+
         var displayPresets: Bool = true
         var confirmBolus: Bool = false
 
@@ -88,16 +134,25 @@ extension Treatments {
 
         var sweetMeals: Bool = false
         var sweetMealFactor: Decimal = 0
-        var useSuperBolus: Bool = false
+        var useSuperBolus: Bool = false {
+            didSet { if useSuperBolus != oldValue { entryChanged() } }
+        }
+
         var superBolusInsulin: Decimal = 0
 
         var meal: [CarbsEntry]?
-        var carbs: Decimal = 0
+        var carbs: Decimal = 0 {
+            didSet { if carbs != oldValue { entryChanged() } }
+        }
+
         var fat: Decimal = 0
         var protein: Decimal = 0
         var note: String = ""
 
-        var date = Date()
+        var date = Date() {
+            didSet { if date != oldValue { entryChanged() } }
+        }
+
         let defaultDate = Date()
 
         var carbsRequired: Decimal?
@@ -112,13 +167,23 @@ extension Treatments {
         var id_: String = ""
         var summary: String = ""
 
-        var externalInsulin: Bool = false
+        var externalInsulin: Bool = false {
+            didSet {
+                guard externalInsulin != oldValue else { return }
+                ageNotice = nil
+                // A dose from Beta was meant for the pump, or copied for external insulin. It must not become the other.
+                if !userEditedBolus { amount = 0 }
+                entryChanged()
+            }
+        }
+
         var showInfo: Bool = false
         var glucoseFromPersistence: [GlucoseStored] = []
         /// Most recent reading. This model fetches glucose sorted `ascending: false`, so the
         /// latest is `.first` — use this accessor instead of `.first`/`.last` at call sites,
         /// since Home.StateModel sorts the opposite way under the same property name.
         var latestGlucose: GlucoseStored? { glucoseFromPersistence.first }
+        var latestGlucoseDate: Date?
         var determination: [OrefDetermination] = []
         var preprocessedData: [(id: UUID, forecast: Forecast, forecastValue: ForecastValue)] = []
         var predictionsForChart: Predictions?
@@ -132,6 +197,31 @@ extension Treatments {
         var stops: [Gradient.Stop] = []
 
         let now = Date.now
+
+        // MARK: - Filled-in bolus
+
+        /// True once the user has put their own amount in the bolus field. Beta then leaves it alone until the screen
+        /// is closed.
+        var userEditedBolus = false
+
+        /// False from the moment anything the dose depends on changes until the dose for it has been worked out.
+        var isDoseReady = false
+
+        /// True from an accepted tap on the button. Until it ends, further taps do nothing and the bolus on screen
+        /// stays as it was tapped.
+        private(set) var isSubmitting = false
+
+        /// Set while Beta's figures are too old to fill in a bolus.
+        private var ageNotice: QuickMeal.Notice?
+        /// Why the last tap saved nothing. Stays until the entry changes or the next tap.
+        private var tapNotice: QuickMeal.Notice?
+        var notice: QuickMeal.Notice? { tapNotice ?? ageNotice }
+
+        /// The bolus field shows Beta's calculated bolus rather than the user's own amount.
+        var isFollowingBolus: Bool { !userEditedBolus && !externalInsulin }
+
+        /// The filled-in dose belongs to an older entry, glucose or loop result, so it must not be given.
+        var isWaitingForDose: Bool { isFollowingBolus && !isDoseReady }
 
         let viewContext = CoreDataStack.shared.persistentContainer.viewContext
 
@@ -226,7 +316,7 @@ extension Treatments {
 
         /// In-flight work started by this instance; cancelled in `cleanupTreatmentState()`.
         @ObservationIgnored private var setupTask: Task<Void, Never>?
-        @ObservationIgnored private var determinationUpdateTask: Task<Void, Never>?
+        @ObservationIgnored private var doseUpdateTask: Task<Void, Never>?
 
         func cleanupTreatmentState() {
             guard !hasCleanedUp else { return }
@@ -243,7 +333,7 @@ extension Treatments {
 
             // Cancel in-flight work — the setup task awaits a full oref simulation.
             setupTask?.cancel()
-            determinationUpdateTask?.cancel()
+            doseUpdateTask?.cancel()
 
             broadcaster?.unregister(DeterminationObserver.self, observer: self)
             broadcaster?.unregister(BolusFailureObserver.self, observer: self)
@@ -281,6 +371,7 @@ extension Treatments {
                     self.setupGlucoseController()
                     self.setupDeterminationController()
                     self.setupLastBolusController()
+                    self.recalculateDose()
                 }
             }
         }
@@ -292,6 +383,15 @@ extension Treatments {
             apsManager.bolusProgress
                 .receive(on: DispatchQueue.main)
                 .weakAssign(to: \.bolusProgress, on: self)
+                .store(in: &lifetime)
+
+            // The loop reports its figures before it counts as finished, so the first dose after a gap needs another look.
+            apsManager.lastLoopDateSubject
+                .receive(on: DispatchQueue.main)
+                .sink { [weak self] _ in
+                    guard let self, self.ageNotice == .oldLoop else { return }
+                    self.recalculateDose()
+                }
                 .store(in: &lifetime)
 
             provider.deviceManager.bolusTrigger
@@ -444,15 +544,13 @@ extension Treatments {
         // MARK: CALCULATIONS FOR THE BOLUS CALCULATOR
 
         /// Calculate insulin recommendation
-        func calculateInsulin() async -> Decimal {
-            // Safely get minPredBG on main thread
-            let localMinPredBG = await MainActor.run {
-                minPredBG
-            }
+        /// - Parameter forecast: the simulation of what is on screen, or nil if it failed. The calculator then uses the
+        ///   last loop's figures.
+        @MainActor private func calculateInsulin(using forecast: Determination?) async -> Decimal {
+            let forecastMinPredBG = forecast.map { $0.minPredBGFromReason ?? 0 }
 
-            // Use the cob value of the simulation if we have a simulated determination
             var simulatedCOB: Int16?
-            if let simulatedCobValue = simulatedDetermination?.cob {
+            if let simulatedCobValue = forecast?.cob {
                 // Convert Decimal to Int16 and cap at maxCOB
                 let cobInt16 = Int16(truncating: NSDecimalNumber(decimal: simulatedCobValue))
                 let maxCobInt16 = Int16(truncating: NSDecimalNumber(decimal: maxCOB))
@@ -466,14 +564,17 @@ extension Treatments {
                 carbs: carbs,
                 useFattyMealCorrection: useFattyMealCorrectionFactor,
                 useSuperBolus: useSuperBolus,
-                lastLoopDate: apsManager.lastLoopDate,
-                minPredBG: localMinPredBG,
+                lastLoopDate: services.lastLoopDate(),
+                minPredBG: forecastMinPredBG,
                 simulatedCOB: simulatedCOB,
                 isBackdated: isBackdated
             )
 
+            // Without the stray digits of the pump's rounding, the dose is exactly what the bolus field shows.
+            let dose = BolusOffer.cleaned(services.roundBolus(result.insulinCalculated))
+
             // A superseded run must not overwrite the breakdown a newer run published.
-            guard !Task.isCancelled else { return apsManager.roundBolus(amount: result.insulinCalculated) }
+            guard !Task.isCancelled else { return dose }
 
             // Update state properties with calculation results on main thread
             await MainActor.run {
@@ -488,61 +589,218 @@ extension Treatments {
                 fifteenMinInsulin = result.fifteenMinutesInsulin
             }
 
-            return apsManager.roundBolus(amount: result.insulinCalculated)
+            return dose
+        }
+
+        /// The user changed something the dose depends on.
+        private func entryChanged() {
+            tapNotice = nil
+            recalculateDose()
+        }
+
+        /// Call when anything the dose depends on has changed. Must be called on the main thread.
+        /// The dose on screen can't be given until it has been worked out again.
+        func recalculateDose() {
+            isDoseReady = false
+            doseUpdateTask?.cancel()
+            doseUpdateTask = Task { @MainActor [weak self] in
+                // Wait for a pause in the typing.
+                try? await Task.sleep(for: .milliseconds(350))
+                guard !Task.isCancelled, let self, self.isActive else { return }
+                await self.updateDose()
+            }
+        }
+
+        /// Works out the dose for what is on screen, fills it in and redraws the forecast with it.
+        /// Every change cancels this and starts it again, so an answer for an older entry is never used.
+        @MainActor private func updateDose() async {
+            // A filled-in dose is left out: it would lower the forecast that the next dose is worked out from.
+            let forecast = await services.simulate(carbs, isFollowingBolus ? 0 : amount, date)
+            guard !Task.isCancelled else { return }
+
+            let dose = await calculateInsulin(using: forecast)
+            guard !Task.isCancelled else { return }
+            insulinCalculated = dose
+            fillInFollowedBolus()
+
+            // The low glucose warning comes from this forecast, so the dose can't be given before it is there.
+            if carbs == 0, amount == 0 {
+                updateDeterminationFromController()
+                await updateForecasts(with: mapForecastsFromController())
+            } else {
+                await updateForecasts()
+            }
+            guard !Task.isCancelled else { return }
+            isDoseReady = true
+        }
+
+        /// Puts Beta's dose in the bolus field, unless the user has entered their own.
+        func fillInFollowedBolus() {
+            guard !externalInsulin, !isSubmitting else { return }
+            ageNotice = tooOld
+            if isFollowingBolus, ageNotice != nil { tapNotice = nil }
+            if let followed = QuickMeal.followedBolus(
+                recommended: insulinCalculated, glucoseDate: latestGlucoseDate, loopDate: services.lastLoopDate(),
+                now: services.now(), userEdited: userEditedBolus
+            ) {
+                amount = followed
+            }
+        }
+
+        private var tooOld: QuickMeal.Notice? {
+            QuickMeal.tooOld(glucoseDate: latestGlucoseDate, loopDate: services.lastLoopDate(), now: services.now())
+        }
+
+        /// The user is typing in the bolus field or clearing it, even if the amount stays the same.
+        func userTypedBolus() {
+            guard !isSubmitting else { return }
+            userEditedBolus = true
+            tapNotice = nil
+        }
+
+        /// The bolus field also reports the doses Beta fills in, a moment later. Those are ignored.
+        func bolusFieldChanged(to newAmount: Decimal) {
+            guard userEditedBolus, !isSubmitting else { return }
+            amount = newAmount
+        }
+
+        /// The recommendation button: the field follows Beta's dose again. For external insulin it only copies the amount.
+        func useRecommendation() {
+            guard isDoseReady, !isSubmitting else { return }
+            ageNotice = tooOld
+            guard ageNotice == nil else { return }
+
+            // Not the user's own amount, even when copied for external insulin: unticking External then clears it.
+            userEditedBolus = false
+            if externalInsulin {
+                amount = insulinCalculated
+            } else {
+                fillInFollowedBolus()
+                // This recommendation was worked out with the typed dose in the forecast.
+                recalculateDose()
+            }
         }
 
         // MARK: - Button tasks
 
-        func invokeTreatmentsTask() {
-            Task {
+        /// Whether the bolus the user saw when tapping may be given. If not, the screen says why.
+        func mayUseBolus(shown: Decimal) -> Bool {
+            if isFollowingBolus, shown > 0 {
+                if let tooOld {
+                    amount = 0
+                    ageNotice = tooOld
+                    tapNotice = nil
+                    recalculateDose()
+                    return false
+                }
+                // While Face ID is up the field keeps the dose shown, but the calculation moves on behind it.
+                guard shown == insulinCalculated else {
+                    tapNotice = .doseChanged
+                    return false
+                }
+            }
+            guard !isWaitingForDose, shown == amount else {
+                tapNotice = .doseChanged
+                return false
+            }
+            return true
+        }
+
+        /// Saves the meal and gives the bolus. Must be called on the main thread.
+        /// - Parameter shownBolus: the bolus the user saw when tapping. It is exactly what is given.
+        func invokeTreatmentsTask(shownBolus: Decimal) {
+            guard !isSubmitting, mayUseBolus(shown: shownBolus) else { return }
+            isSubmitting = true
+            tapNotice = nil
+
+            Task { @MainActor in
                 debug(.bolusState, "invokeTreatmentsTask fired")
-                await MainActor.run {
-                    self.addButtonPressed = true
-                }
-                let isInsulinGiven = amount > 0
-                let isCarbsPresent = carbs > 0
-                let isFatPresent = fat > 0
-                let isProteinPresent = protein > 0
 
-                if isCarbsPresent || isFatPresent || isProteinPresent {
-                    await saveMeal()
-                }
-
-                if isInsulinGiven {
-                    await handleInsulin(isExternal: externalInsulin)
-                } else {
-                    hideModal()
-                    return
-                }
-
-                // If glucose data is stale end the custom loading animation by hiding the modal
-                // Get date on Main thread
-                let date = await MainActor.run {
-                    glucoseFromPersistence.first?.date
-                }
-
-                guard glucoseStorage.isGlucoseDataFresh(date) else {
-                    await MainActor.run {
-                        isAwaitingDeterminationResult = false
-                        showDeterminationFailureAlert = true
-                        determinationFailureMessage = "Glucose data is stale"
+                if shownBolus > 0 {
+                    guard await unlock(), isActive, await passesLastCheck(shownBolus) else {
+                        isSubmitting = false
+                        fillInFollowedBolus()
+                        recalculateDose()
+                        return
                     }
-                    return hideModal()
+                }
+                await save(bolus: shownBolus)
+            }
+        }
+
+        /// Asks Face ID. If it is refused, the entry stays on screen with a line saying that nothing was saved.
+        @MainActor private func unlock() async -> Bool {
+            do {
+                if try await unlockmanager.unlock() { return true }
+                tapNotice = .notUnlocked(String(localized: "Authentication failed. Please try again."))
+            } catch {
+                debug(.bolusState, "Authentication error for bolus: \(error)")
+                tapNotice = .notUnlocked(parseAuthenticationError(from: error))
+            }
+            return false
+        }
+
+        /// The last check before anything is saved. Face ID can take a while, and much may have changed.
+        @MainActor private func passesLastCheck(_ shownBolus: Decimal) async -> Bool {
+            if !externalInsulin {
+                let isTyped = userEditedBolus
+                // The loop result on screen, which the dose was worked out from.
+                let determinedAt = determination.first?.deliverAt
+                if let reason = await services.bolusRefusal(shownBolus, isTyped, determinedAt) {
+                    tapNotice = .refused(reason)
+                    return false
                 }
             }
+            // Nothing may be awaited from here until the meal is being saved. The screen may also have been closed.
+            return isActive && mayUseBolus(shown: shownBolus)
         }
 
-        // MARK: - Insulin
+        /// Only call once every check has passed.
+        @MainActor private func save(bolus: Decimal) async {
+            // Without this, iOS could suspend Beta with the carbs saved and the bolus not sent, or sent late.
+            var taskID: UIBackgroundTaskIdentifier = .invalid
+            taskID = UIApplication.shared.beginBackgroundTask(withName: "Meal screen") {
+                if taskID != .invalid {
+                    UIApplication.shared.endBackgroundTask(taskID)
+                    taskID = .invalid
+                }
+            }
+            defer {
+                if taskID != .invalid {
+                    UIApplication.shared.endBackgroundTask(taskID)
+                    taskID = .invalid
+                }
+            }
 
-        private func handleInsulin(isExternal: Bool) async {
-            debug(.bolusState, "handleInsulin fired")
+            let isPumpBolus = bolus > 0 && !externalInsulin
+            // From here the next loop result closes the screen. A pump bolus first waits for the pump's answer.
+            addButtonPressed = !isPumpBolus
 
-            if !isExternal {
-                await addPumpInsulin()
+            let hasMeal = carbs > 0 || fat > 0 || protein > 0
+            if hasMeal {
+                // Without its carbs on record the bolus must not go out: stop here and say so.
+                guard await saveMeal(bolus: bolus) else { return }
+            }
+
+            if isPumpBolus {
+                guard await addPumpInsulin(bolus, mealSaved: hasMeal) else { return }
+            } else if bolus > 0 {
+                await addExternalInsulin(bolus)
             } else {
-                await addExternalInsulin()
+                hideModal()
+                return
+            }
+
+            // If glucose data is stale end the custom loading animation by hiding the modal
+            guard services.isGlucoseDataFresh(glucoseFromPersistence.first?.date) else {
+                isAwaitingDeterminationResult = false
+                showDeterminationFailureAlert = true
+                determinationFailureMessage = "Glucose data is stale"
+                return hideModal()
             }
         }
+
+        // MARK: - Authentication
 
         /// Returns a user-facing localized error message for a given authentication error.
         ///
@@ -629,74 +887,59 @@ extension Treatments {
             }
         }
 
-        func addPumpInsulin() async {
-            guard amount > 0 else {
-                showModal(for: nil)
-                return
+        // MARK: - Insulin
+
+        /// Returns false when the pump did not confirm the bolus; the alert then says what was saved.
+        @MainActor private func addPumpInsulin(_ units: Decimal, mealSaved: Bool) async -> Bool {
+            // show loading animation
+            isAwaitingDeterminationResult = true
+
+            var result = BolusResult.unknown
+            await services.enactBolus(Double(min(units, maxBolus))) { success, message in
+                result = BolusResult(enacted: success, message: message)
+                // The pump answers before the loop updates, and that update then closes the screen.
+                if success { DispatchQueue.main.async { self.addButtonPressed = true } }
             }
 
-            let maxAmount = Double(min(amount, maxBolus))
-
-            do {
-                let authenticated = try await unlockmanager.unlock()
-                if authenticated {
-                    // show loading animation
-                    await MainActor.run {
-                        self.isAwaitingDeterminationResult = true
-                    }
-                    await apsManager.enactBolus(amount: maxAmount, isSMB: false, callback: nil)
-                }
-            } catch {
-                debug(.bolusState, "Authentication error for pump bolus: \(error)")
-
-                await MainActor.run {
-                    self.isAwaitingDeterminationResult = false
-                    self.showDeterminationFailureAlert = true
-                    self.determinationFailureMessage = parseAuthenticationError(from: error)
-                }
-            }
+            guard let failure = QuickMeal.pumpFailureText(result, mealSaved: mealSaved) else { return true }
+            isAwaitingDeterminationResult = false
+            showDeterminationFailureAlert = true
+            determinationFailureMessage = failure
+            return false
         }
 
         // MARK: - EXTERNAL INSULIN
 
-        func addExternalInsulin() async {
-            guard amount > 0 else {
-                showModal(for: nil)
-                return
-            }
-
+        private func addExternalInsulin(_ units: Decimal) async {
+            // show loading animation
             await MainActor.run {
-                self.amount = min(self.amount, self.maxBolus * 3)
+                self.isAwaitingDeterminationResult = true
             }
+            // store external dose to pump history
+            await pumpHistoryStorage.storeExternalInsulinEvent(amount: min(units, maxExternal), timestamp: date)
 
             do {
-                let authenticated = try await unlockmanager.unlock()
-                if authenticated {
-                    // show loading animation
-                    await MainActor.run {
-                        self.isAwaitingDeterminationResult = true
-                    }
-                    // store external dose to pump history
-                    await pumpHistoryStorage.storeExternalInsulinEvent(amount: amount, timestamp: date)
-                    // perform determine basal sync
-                    try await apsManager.determineBasalSync()
-                }
+                // perform determine basal sync
+                try await apsManager.determineBasalSync()
             } catch {
-                debug(.bolusState, "authentication error for external insulin: \(error)")
+                debug(.bolusState, "External insulin stored, but updating the loop failed: \(error)")
                 await MainActor.run {
                     self.isAwaitingDeterminationResult = false
                     self.showDeterminationFailureAlert = true
-                    self.determinationFailureMessage = parseAuthenticationError(from: error)
+                    self.determinationFailureMessage = String(
+                        localized: "The loop could not be updated. Check that your insulin is in History before entering it again."
+                    )
                 }
             }
         }
 
         // MARK: - Carbs
 
-        func saveMeal() async {
-            do {
-                guard carbs > 0 || fat > 0 || protein > 0 else { return }
+        /// Returns false when the meal could not be saved; the alert then says that nothing was logged.
+        private func saveMeal(bolus: Decimal) async -> Bool {
+            guard carbs > 0 || fat > 0 || protein > 0 else { return true }
 
+            do {
                 await MainActor.run {
                     self.carbs = min(self.carbs, self.maxCarbs)
                     self.fat = min(self.fat, self.maxFat)
@@ -716,18 +959,37 @@ extension Treatments {
                     isFPU: false,
                     fpuID: fat > 0 || protein > 0 ? UUID().uuidString : nil
                 )]
-                try await carbsStorage.storeCarbs(carbsToStore, areFetchedFromRemote: false)
+                try await services.storeCarbs(carbsToStore)
+            } catch {
+                debug(.default, "\(DebuggingIdentifiers.failed) Failed to save carbs: \(error)")
+                await MainActor.run {
+                    // Otherwise the next loop result closes the sheet, and this alert with it.
+                    self.addButtonPressed = false
+                    self.isAwaitingDeterminationResult = false
+                    self.showDeterminationFailureAlert = true
+                    self.determinationFailureMessage = self.externalInsulin && bolus > 0
+                        ? String(
+                            localized: "The meal could not be saved. Neither the carbs nor your injected insulin were recorded. Enter both again."
+                        )
+                        : String(
+                            localized: "The meal could not be saved. No carbs were logged and no insulin was delivered."
+                        )
+                }
+                return false
+            }
 
+            do {
                 // only perform determine basal sync if the user doesn't use the pump bolus, otherwise the enact bolus func in the APSManger does a sync
-                if amount <= 0 {
+                if bolus <= 0 {
                     await MainActor.run {
                         self.isAwaitingDeterminationResult = true
                     }
-                    try await apsManager.determineBasalSync()
+                    try await services.updateLoop()
                 }
             } catch {
-                debug(.default, "\(DebuggingIdentifiers.failed) Failed to save carbs: \(error)")
+                debug(.default, "\(DebuggingIdentifiers.failed) Carbs saved, but updating the loop failed: \(error)")
             }
+            return true
         }
 
         // MARK: - Presets
@@ -793,10 +1055,8 @@ extension Treatments.StateModel: DeterminationObserver, BolusFailureObserver {
             // A dismissed instance may still observe until dealloc — don't hide an unrelated modal.
             guard self.isActive else { return }
             debug(.bolusState, "bolusDidFail fired")
+            // The screen stays open: `addPumpInsulin` shows what was saved.
             self.isAwaitingDeterminationResult = false
-            if self.addButtonPressed {
-                self.hideModal()
-            }
         }
     }
 }
@@ -848,8 +1108,14 @@ extension Treatments.StateModel {
             delta = 0
         }
 
+        // The controller also reports changes the dose does not depend on, such as an upload being marked as done.
+        let isNewForDose = latestGlucoseDate != objects.first?.date || currentBG != Decimal(lastGlucose) || deltaBG != delta
+
+        latestGlucoseDate = objects.first?.date
         currentBG = Decimal(lastGlucose)
         deltaBG = delta
+
+        if isNewForDose { recalculateDose() }
     }
 
     // MARK: - Determination Controller
@@ -859,29 +1125,15 @@ extension Treatments.StateModel {
             Task { @MainActor in
                 guard let self, self.isActive else { return }
                 self.updateDeterminationFromController()
-                self.scheduleInsulinAndForecastUpdate()
+                self.recalculateDose()
             }
         }
 
         do {
             try determinationController.performFetch()
             updateDeterminationFromController()
-            scheduleInsulinAndForecastUpdate()
         } catch {
             debug(.default, "\(DebuggingIdentifiers.failed) Failed to perform determination fetch: \(error)")
-        }
-    }
-
-    /// Recomputes bolus recommendation and forecast; each new determination cancels the
-    /// previous in-flight run so a superseded run cannot publish stale results.
-    @MainActor private func scheduleInsulinAndForecastUpdate() {
-        determinationUpdateTask?.cancel()
-        determinationUpdateTask = Task { @MainActor in
-            let insulinCalculated = await self.calculateInsulin()
-            guard !Task.isCancelled else { return }
-            self.insulinCalculated = insulinCalculated
-            let forecastData = self.mapForecastsFromController()
-            await self.updateForecasts(with: forecastData)
         }
     }
 
@@ -949,17 +1201,15 @@ extension Treatments.StateModel {
             simulatedDetermination = forecastData
             debugPrint("\(DebuggingIdentifiers.failed) minPredBG: \(minPredBG)")
         } else {
-            let simulated = await Task { [self] in
-                debug(.bolusState, "calling simulateDetermineBasal to get forecast data")
-                return await apsManager.simulateDetermineBasal(
-                    simulatedCarbsAmount: carbs,
-                    simulatedBolusAmount: amount,
-                    simulatedCarbsDate: date
-                )
-            }.value
+            let simulatedCarbs = carbs
+            let simulatedAmount = amount
+            let simulatedDate = date
+            debug(.bolusState, "simulating to get forecast data")
+            let simulated = await services.simulate(simulatedCarbs, simulatedAmount, simulatedDate)
 
-            // Stale minPredBG/cob from a superseded run would feed the next bolus calculation.
-            guard !Task.isCancelled else { return }
+            // The low glucose warning must not come from a forecast for an older entry. A newer one is on its way.
+            guard !Task.isCancelled, simulatedCarbs == carbs, simulatedAmount == amount, simulatedDate == date
+            else { return }
             simulatedDetermination = simulated
 
             // Update evBG and minPredBG from simulated determination

@@ -37,7 +37,12 @@ final class BaseFetchTreatmentsManager: FetchTreatmentsManager, Injectable {
                         // Store carbs directly (no filtering, as it's done in fetchCarbs)
                         let fetchedCarbs = await carbs
                         if fetchedCarbs.isNotEmpty {
-                            try await self.carbsStorage.storeCarbs(fetchedCarbs, areFetchedFromRemote: true)
+                            do {
+                                try await self.carbsStorage.storeCarbs(fetchedCarbs, areFetchedFromRemote: true)
+                            } catch {
+                                // Fetched again next time; the temp targets below must still be stored.
+                                debug(.nightscout, "\(DebuggingIdentifiers.failed) Failed to store fetched carbs: \(error)")
+                            }
                         }
 
                         // Store temp targets directly (no filtering, as it's done in fetchTempTargets)

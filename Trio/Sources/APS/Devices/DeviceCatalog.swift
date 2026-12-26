@@ -8,8 +8,6 @@ import EversenseKit
 import Foundation
 import G7SensorKit
 import G7SensorKitUI
-import LibreLoop
-import LibreLoopUI
 import LibreTransmitter
 import LibreTransmitterUI
 import LoopKit
@@ -342,19 +340,12 @@ extension DeviceCatalog {
     static let cgms: [CGMCatalogEntry] = [
         CGMCatalogEntry(.native(.none), manufacturer: .otherSources),
 
-        // Both Libre names carry their variants inline, matching the titles the driver authors chose upstream.
-        // No icons: LibreTransmitterUI ships no asset catalog, and LibreLoopUI ships only onboarding steps.
+        // The Libre name carries its variants inline, matching the title the driver authors chose upstream.
+        // No icon: LibreTransmitterUI ships no asset catalog.
         CGMCatalogEntry(
             .managed(LibreTransmitterManagerV3.self),
             manufacturer: .abbott,
             name: "FreeStyle Libre 1 / 2 / 2+"
-        ),
-        // "(Beta)" stays in the bold first line: it is a maturity warning about a driver feeding dosing
-        // decisions, so it must not be demoted to the secondary line.
-        CGMCatalogEntry(
-            .managed(LibreLoopCGMManager.self),
-            manufacturer: .abbott,
-            name: "FreeStyle Libre 3 / 3+ (Beta)"
         ),
 
         // Dexcom rebrands rather than versioning, so the "/" names carry the variants and a sub-line would

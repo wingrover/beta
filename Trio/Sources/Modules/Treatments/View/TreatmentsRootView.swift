@@ -23,7 +23,6 @@ extension Treatments {
         @State private var autofocus: Bool = true
         @State private var calculatorDetent = PresentationDetent.large
         @State private var pushed: Bool = false
-        @State private var debounce: DispatchWorkItem?
         @State private var showFatProteinOrderBanner = false
 
         private enum Config {
@@ -86,18 +85,11 @@ extension Treatments {
             } else { return 0 }
         }
 
-        /// Handles macro input (carb, fat, protein) in a debounced fashion.
-        func handleDebouncedInput() {
-            debounce?.cancel()
-            debounce = DispatchWorkItem { [self] in
-                Task {
-                    await state.updateForecasts()
-                    state.insulinCalculated = await state.calculateInsulin()
-                }
-            }
-            if let debounce = debounce {
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.35, execute: debounce)
-            }
+        private var bolusFieldAmount: Binding<Decimal> {
+            Binding(
+                get: { state.amount },
+                set: { state.bolusFieldChanged(to: $0) }
+            )
         }
 
         @ViewBuilder private func proteinAndFat() -> some View {
@@ -151,9 +143,6 @@ extension Treatments {
                     unitsText: String(localized: "g", comment: "Units for carbs")
                 )
                 .focused($focusedField, equals: .carbs)
-                .onChange(of: state.carbs) {
-                    handleDebouncedInput()
-                }
             }
         }
 
@@ -261,14 +250,6 @@ extension Treatments {
                                         displayedComponents: [.hourAndMinute]
                                     ).controlSize(.mini)
                                         .labelsHidden()
-                                        .onChange(of: state.date) { _, _ in
-                                            // Trigger simulation when date changes to update forecasts for backdated carbs
-                                            Task {
-                                                // `updateForecasts()` does update the `simulatedDetermination` of type `Determination?` var on the main thread, so I can use this to pass its cob value into the bolus calc manager
-                                                await state.updateForecasts()
-                                                state.insulinCalculated = await state.calculateInsulin()
-                                            }
-                                        }
                                     Button {
                                         state.date = state.date.addingTimeInterval(15.minutes.timeInterval)
                                     }
@@ -286,7 +267,9 @@ extension Treatments {
                                     maxLength: 25
                                 )
                             }
-                        }.listRowBackground(Color.chart)
+                        }
+                        .listRowBackground(Color.chart)
+                        .disabled(state.isSubmitting)
 
                         Section {
                             if state.fattyMeals || state.sweetMeals {
@@ -298,11 +281,8 @@ extension Treatments {
                                         .toggleStyle(RadioButtonToggleStyle())
                                         .font(.footnote)
                                         .onChange(of: state.useFattyMealCorrectionFactor) {
-                                            Task {
-                                                state.insulinCalculated = await state.calculateInsulin()
-                                                if state.useFattyMealCorrectionFactor {
-                                                    state.useSuperBolus = false
-                                                }
+                                            if state.useFattyMealCorrectionFactor {
+                                                state.useSuperBolus = false
                                             }
                                         }
                                     }
@@ -313,11 +293,8 @@ extension Treatments {
                                         .toggleStyle(RadioButtonToggleStyle())
                                         .font(.footnote)
                                         .onChange(of: state.useSuperBolus) {
-                                            Task {
-                                                state.insulinCalculated = await state.calculateInsulin()
-                                                if state.useSuperBolus {
-                                                    state.useFattyMealCorrectionFactor = false
-                                                }
+                                            if state.useSuperBolus {
+                                                state.useFattyMealCorrectionFactor = false
                                             }
                                         }
                                     }
@@ -338,7 +315,7 @@ extension Treatments {
                                 }
                                 Spacer()
                                 Button {
-                                    state.amount = state.insulinCalculated
+                                    state.useRecommendation()
                                 } label: {
                                     HStack {
                                         Text(
@@ -355,7 +332,10 @@ extension Treatments {
                                         ).foregroundColor(.secondary)
                                     }
                                 }
-                                .disabled(state.insulinCalculated == 0 || state.amount == state.insulinCalculated)
+                                .disabled(
+                                    !state.isDoseReady || state.insulinCalculated == 0 ||
+                                        (state.amount == state.insulinCalculated && !state.userEditedBolus)
+                                )
                                 .buttonStyle(.bordered).padding(.trailing, -10)
                                 .accessibilityLabel(Text(
                                     "Use recommended bolus, "
@@ -369,10 +349,11 @@ extension Treatments {
                                 Text("Bolus")
                                 Spacer()
                                 TextFieldWithToolBar(
-                                    text: $state.amount,
+                                    text: bolusFieldAmount,
                                     placeholder: "0",
                                     textColor: colorScheme == .dark ? .white : .blue,
                                     maxLength: 5,
+                                    userWillEdit: { state.userTypedBolus() },
                                     numberFormatter: formatter,
                                     showArrows: true,
                                     previousTextField: { focusedField = previousField(from: .bolus) },
@@ -380,10 +361,18 @@ extension Treatments {
                                     unitsText: String(localized: "U", comment: "Units for bolus amount")
                                 ).focused($focusedField, equals: .bolus)
                                     .onChange(of: state.amount) {
+                                        // A filled-in dose comes with its own forecast.
+                                        guard !state.isFollowingBolus else { return }
                                         Task {
                                             await state.updateForecasts()
                                         }
                                     }
+                            }
+
+                            if let notice = state.notice {
+                                Text(notice.text)
+                                    .font(.footnote)
+                                    .foregroundStyle(.orange)
                             }
 
                             HStack {
@@ -391,7 +380,9 @@ extension Treatments {
                                 Spacer()
                                 Toggle("", isOn: $state.externalInsulin).toggleStyle(CheckboxToggleStyle())
                             }
-                        }.listRowBackground(Color.chart)
+                        }
+                        .listRowBackground(Color.chart)
+                        .disabled(state.isSubmitting)
 
                         treatmentButton
                     }
@@ -427,18 +418,20 @@ extension Treatments {
                                 Image(systemName: "plus")
                             }
                         })
+                            .disabled(state.isSubmitting)
                     }
                 }
             })
             .onAppear {
                 configureView {
                     state.isActive = true
-                    Task { @MainActor in
-                        state.insulinCalculated = await state.calculateInsulin()
-                    }
-
                     if PropertyPersistentFlags.shared.hasSeenFatProteinOrderChange != true {
                         showFatProteinOrderBanner = true
+                    }
+
+                    // The screen has to finish opening before a field can take the focus.
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
+                        if focusedField == nil { focusedField = .carbs }
                     }
                 }
             }
@@ -480,6 +473,8 @@ extension Treatments {
         }
 
         @State private var showConfirmDialogForBolusing = false
+        /// The dose the confirm dialog asks about. The bolus field may move on behind it.
+        @State private var bolusToConfirm: Decimal = 0
 
         private var bolusWarning: (shouldConfirm: Bool, warningMessage: String, color: Color) {
             let isGlucoseVeryLow = state.currentBG < 54
@@ -518,10 +513,13 @@ extension Treatments {
                         .listRowInsets(EdgeInsets(top: 4, leading: 0, bottom: 4, trailing: 0))
                 } else {
                     Button {
+                        let shownBolus = state.amount
+                        guard state.mayUseBolus(shown: shownBolus) else { return }
                         if bolusWarning.shouldConfirm {
+                            bolusToConfirm = shownBolus
                             showConfirmDialogForBolusing = true
                         } else {
-                            state.invokeTreatmentsTask()
+                            state.invokeTreatmentsTask(shownBolus: shownBolus)
                         }
                     } label: {
                         HStack {
@@ -537,7 +535,7 @@ extension Treatments {
                     .shadow(radius: 3)
                     .clipShape(RoundedRectangle(cornerRadius: 8))
                     .glassActionSheet(
-                        Text(bolusWarning.warningMessage + " Bolus \(state.amount.description) U?"),
+                        Text(bolusWarning.warningMessage + " Bolus \(bolusToConfirm.description) U?"),
                         isPresented: $showConfirmDialogForBolusing,
                         actions: [
                             GlassSheetAction(
@@ -546,7 +544,7 @@ extension Treatments {
                                     String(localized: "Ignore Warning and Enact Bolus"),
                                 role: bolusWarning.warningMessage.isEmpty ? nil : .destructive
                             ) {
-                                state.invokeTreatmentsTask()
+                                state.invokeTreatmentsTask(shownBolus: bolusToConfirm)
                             }
                         ]
                     )
@@ -650,6 +648,10 @@ extension Treatments {
                 return Text("Max Protein of \(state.maxProtein.description) g Exceeded")
             }
 
+            if state.isWaitingForDose {
+                return Text("Working out the bolus…")
+            }
+
             let hasInsulin = state.amount > 0
             let hasCarbs = state.carbs > 0
             let hasFatOrProtein = state.fat > 0 || state.protein > 0
@@ -657,6 +659,14 @@ extension Treatments {
 
             // Note: when a pump bolus is in progress, the row is rendered by `bolusInProgressView`
             // (Home-style card), so this label's in-progress branch is intentionally absent.
+
+            if !state.externalInsulin,
+               let label = QuickMeal.screenLabel(
+                   carbs: state.carbs, units: state.amount, hasFatOrProtein: hasFatOrProtein
+               )
+            {
+                return Text(label)
+            }
 
             switch (hasInsulin, hasCarbs, hasFatOrProtein) {
             case (true, true, true):
@@ -709,7 +719,7 @@ extension Treatments {
         }
 
         private var disableTaskButton: Bool {
-            bolusInProgressForEntry || state.addButtonPressed || limitExceeded
+            bolusInProgressForEntry || state.isSubmitting || state.isWaitingForDose || limitExceeded
         }
     }
 
