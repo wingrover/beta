@@ -32,9 +32,18 @@ class Model {
     static const CONFIRM_LIMIT_MS = 10000;
     static const SILENCE_LIMIT_MS = 30000;
     static const ASK_AGAIN_MS = 5000;
+    static const STOP_ASK_LIMIT_MS = 10000;
+    static const STOP_LIMIT_MS = 15000;
+    static const LEAVING_LIMIT_MS = 3000;
     static const MAX_OFFER_S = 60;
     static const MAX_GLUCOSE_AGE_S = 600;
     static const GRAMS_STEP = 5;
+
+    // Far above anything real: 100 U, a step of 10 U, 1 kg of carbs. A figure beyond these is a fault, so it counts as
+    // missing. Beta checks the user's own limits.
+    static const MOST_CENTIUNITS = 10000;
+    static const MOST_STEP = 1000;
+    static const MOST_GRAMS = 1000;
 
     var state as BolusState = STATE_ASKING_STATUS;
 
@@ -78,7 +87,11 @@ class Model {
     private var _sentId as String? = null; // the dose that isn't settled yet; also saved, as "dose"
     private var _newsAtMs as Number = 0; // when it was sent, or Beta last said something about it
     private var _outcomeAskedAtMs as Number = 0;
-    private var _isShown as Boolean = false; // whether this state has been drawn
+    private var _stopAskAtMs as Number = 0; // when "Stop it?" appeared
+    private var _stopAtMs as Number = 0; // when START was pressed on it
+    private var _leaving as String? = null; // a "give" or "stop" that may not have left the watch yet
+    private var _leavingAtMs as Number = 0;
+    private var _isShown as Boolean = false; // whether what is on screen now has been drawn
 
     function initialize(
         clock as Method() as Number,
@@ -130,17 +143,21 @@ class Model {
                 return true;
             case STATE_DELIVERING:
                 if (key == :back) {
+                    _stopAskAtMs = _clock.invoke();
                     setState(STATE_STOP_ASK);
                 }
                 return true;
             case STATE_STOP_ASK:
-                if (key == :back) {
-                    setState(STATE_DELIVERING);
-                } else if (key == :start) {
+                // BACK closes the app, and the dose carries on.
+                if (key == :start) {
+                    _stopAtMs = _clock.invoke();
                     setState(STATE_STOPPING);
-                    _send.invoke({ "t" => "stop", "id" => _sentId });
+                    sendBeforeClosing({ "t" => "stop", "id" => _sentId });
                 }
-                return true;
+                break;
+            case STATE_SENDING:
+            case STATE_STOPPING:
+                return key != :back || !canClose();
             case STATE_CANT_TELL:
                 // START says "I've checked", so it only counts once the screen has asked for that.
                 if (key == :start && _isShown) {
@@ -176,9 +193,11 @@ class Model {
     private function onDoseButton(key as Symbol) as Void {
         if (key == :up && centiunits + step <= maxCentiunits) {
             centiunits += step;
+            _isShown = false;
         } else if (key == :down && centiunits >= step) {
             centiunits -= step;
-        } else if (key == :start && (grams > 0 || centiunits > 0)) {
+            _isShown = false;
+        } else if (key == :start && _isShown && (grams > 0 || centiunits > 0)) {
             _confirmAtMs = _clock.invoke();
             setState(STATE_CONFIRM);
         } else if (key == :back) {
@@ -189,6 +208,8 @@ class Model {
     private function onConfirmButton(key as Symbol) as Void {
         if (key == :back) {
             setState(STATE_DOSE);
+        } else if (!_isShown) {
+            return; // pressed before the dose to confirm was on screen
         } else if (key == :start) {
             if (upPressed) {
                 give();
@@ -249,17 +270,44 @@ class Model {
         _newsAtMs = _clock.invoke();
         _outcomeAskedAtMs = _newsAtMs; // no need to ask until this has had time to be answered
         setState(STATE_SENDING);
-        _send.invoke({ "t" => "give", "id" => id, "g" => grams, "cu" => centiunits });
+        sendBeforeClosing({ "t" => "give", "id" => id, "g" => grams, "cu" => centiunits });
+    }
+
+    // Closing the app might cancel a message that hasn't left the watch, so BACK waits for it, but not for long.
+    private function sendBeforeClosing(msg as Dictionary) as Void {
+        _leaving = msg["t"] as String;
+        _leavingAtMs = _clock.invoke();
+        _send.invoke(msg);
+    }
+
+    function canClose() as Boolean {
+        return _leaving == null || _clock.invoke() - _leavingAtMs >= LEAVING_LIMIT_MS;
+    }
+
+    // The message left the watch. That doesn't mean Beta has read it.
+    function onSent(msg as Dictionary) as Void {
+        var type = msg["t"];
+        if (type instanceof String && type.equals(_leaving)) {
+            _leaving = null;
+        }
     }
 
     // The watch couldn't hand a message over. For a status or an offer, that means no phone. For a dose it proves
     // nothing, because it may have got through all the same, so that is left to run out of time like any silence.
     function onSendFailed(msg as Dictionary) as Void {
+        onSent(msg); // it is no longer waiting to leave
         var type = msg["t"];
         var isOpenStatus = "status".equals(type) && state == STATE_ASKING_STATUS && msg["n"] == _openN;
         var isOpenOffer = "offer".equals(type) && state == STATE_ASKING_OFFER && msg["g"] == grams;
         if (isOpenStatus || isOpenOffer) {
             setState(STATE_NO_PHONE);
+        }
+    }
+
+    // Something has covered the app, such as a call. Confirming has to start again afterwards.
+    function onCovered() as Void {
+        if (state == STATE_CONFIRM) {
+            setState(STATE_DOSE);
         }
     }
 
@@ -283,9 +331,14 @@ class Model {
             case STATE_CHECKING:
                 whileWaiting(nowMs, ANSWER_LIMIT_MS);
                 break;
+            case STATE_STOP_ASK:
+                if (nowMs - _stopAskAtMs >= STOP_ASK_LIMIT_MS) {
+                    setState(STATE_DELIVERING);
+                }
+                whileWaiting(nowMs, SILENCE_LIMIT_MS);
+                break;
             case STATE_WORKING:
             case STATE_DELIVERING:
-            case STATE_STOP_ASK:
             case STATE_STOPPING:
                 whileWaiting(nowMs, SILENCE_LIMIT_MS);
                 break;
@@ -361,21 +414,24 @@ class Model {
             return;
         }
         _statusAtMs = _clock.invoke();
-        _ageAtStatus = wholeNumber(msg, "age");
-        bg = wholeNumber(msg, "bg");
+        _ageAtStatus = numberUpTo(msg, "age", 7 * 24 * 3600);
+        bg = numberUpTo(msg, "bg", 1000); // mg/dL
         trend = text(msg, "trend");
         isMmol = wholeNumber(msg, "mmol") == 1;
-        iob = wholeNumber(msg, "iob");
-        step = orZero(wholeNumber(msg, "step"));
-        var maxDose = wholeNumber(msg, "maxcu");
-        var maxCarbs = wholeNumber(msg, "maxg");
+        iob = wholeNumber(msg, "iob"); // can be below 0
+        if (iob != null && iob.abs() > MOST_CENTIUNITS) {
+            iob = null;
+        }
+        step = orZero(numberUpTo(msg, "step", MOST_STEP));
+        var maxDose = numberUpTo(msg, "maxcu", MOST_CENTIUNITS);
+        var maxCarbs = numberUpTo(msg, "maxg", MOST_GRAMS);
 
         if (wholeNumber(msg, "ok") != 1) {
             block(text(msg, "why"), false);
             return;
         }
         var age = _ageAtStatus;
-        if (bg == null || age == null || age < 0 || step <= 0 || maxDose == null || maxCarbs == null) {
+        if (bg == null || age == null || step == 0 || maxDose == null || maxCarbs == null) {
             block("noData", false);
             return;
         }
@@ -394,12 +450,13 @@ class Model {
 
     private function onOffer(msg as Dictionary) as Void {
         var id = text(msg, "id");
-        var dose = wholeNumber(msg, "cu");
+        var dose = numberUpTo(msg, "cu", MOST_CENTIUNITS);
         var life = wholeNumber(msg, "ttl");
         if (state != STATE_ASKING_OFFER || wholeNumber(msg, "g") != grams) {
             return;
         }
-        if (id == null || dose == null || dose < 0 || life == null || life <= 0) {
+        if (id == null || dose == null || life == null || life <= 0) {
+            block("noData", true);
             return;
         }
         _offerId = id;
@@ -441,7 +498,7 @@ class Model {
             case "carbsOnly":
             case "refused":
             case "carbsNotBolus":
-                noteNews(msg);
+                noteEnding(msg);
                 endDose(result, text(msg, "why"));
                 break;
         }
@@ -450,18 +507,35 @@ class Model {
     private function noteNews(msg as Dictionary) as Void {
         _newsAtMs = _clock.invoke();
         hasHeard = true;
-        // `done` is the least that went in, so an older message can't lower it.
-        var given = orZero(wholeNumber(msg, "done"));
-        if (given > done) {
-            done = (given < centiunits) ? given : centiunits;
+        // `done` is the least that has gone in so far, so an older message can't lower it.
+        var given = givenIn(msg);
+        if (given != null && given > done) {
+            done = given;
         }
+    }
+
+    // An ending has the last word on how much went in, even if that is less than was reported on the way.
+    private function noteEnding(msg as Dictionary) as Void {
+        hasHeard = true;
+        var given = givenIn(msg);
+        if (given != null) {
+            done = given;
+        }
+    }
+
+    // Never more than the dose.
+    private function givenIn(msg as Dictionary) as Number? {
+        var given = numberUpTo(msg, "done", MOST_CENTIUNITS);
+        return (given != null && given > centiunits) ? centiunits : given;
     }
 
     private function onProgress(result as String) as Void {
         var isWaitingForNews = state == STATE_SENDING || state == STATE_CHECKING || state == STATE_NOT_SURE;
         if ("delivering".equals(result)) {
-            // "Stop it?" stays up until it is answered.
-            if (state != STATE_STOP_ASK) {
+            // "Stop it?" stays up until it is answered. "Stopping..." stays until the pump has had time to stop: until
+            // then, Beta may just be reporting what went in before that. After that, it hasn't stopped.
+            var isStopping = state == STATE_STOPPING && _newsAtMs - _stopAtMs < STOP_LIMIT_MS;
+            if (state != STATE_STOP_ASK && !isStopping) {
                 setState(STATE_DELIVERING);
             }
         } else if (isWaitingForNews) {
@@ -477,7 +551,8 @@ class Model {
         finishedAt = wasFollowing ? Time.now() : null;
         outcome = result;
         why = reason;
-        canChange = "refused".equals(result);
+        // A used offer may have given something, so that one doesn't invite another go.
+        canChange = "refused".equals(result) && !"used".equals(reason);
         setState(STATE_ENDED);
     }
 
@@ -544,6 +619,12 @@ class Model {
             return (v as Long).toNumber();
         }
         return null;
+    }
+
+    // A whole number from 0 to `most`. Anything outside that is a fault, and counts as missing.
+    private function numberUpTo(msg as Dictionary, key as String, most as Number) as Number? {
+        var number = wholeNumber(msg, key);
+        return (number != null && number >= 0 && number <= most) ? number : null;
     }
 
     private function text(msg as Dictionary, key as String) as String? {

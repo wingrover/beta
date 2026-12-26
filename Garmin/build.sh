@@ -10,21 +10,24 @@ jdk="${CIQ_JAVA:-$HOME/.local/share/connectiq/jdk}"
 key="${CIQ_KEY:-$HOME/.config/connectiq/developer_key.der}"
 devices="${CIQ_DEVICES:-$HOME/.Garmin/ConnectIQ}"
 image="${CIQ_IMAGE:-ciq-sim}"
+release=bin/BolusApp.prg
 
 fail() { echo "build.sh: $1" >&2; exit 1; }
+
+cd "$(dirname "${BASH_SOURCE[0]}")/BolusApp"
+# Before anything can fail, so that a failed run can't leave an old app looking new.
+[[ "${1:-}" == screens ]] || rm -f "$release" "$release.debug.xml"
 
 [[ -f "$sdk/bin/monkeyc" ]] || fail "no Connect IQ SDK at $sdk (set CIQ_SDK)"
 [[ -x "$jdk/bin/java" ]] || fail "no Java at $jdk/bin (set CIQ_JAVA)"
 [[ -f "$key" ]] || fail "no developer key at $key (set CIQ_KEY)"
 
 export PATH="$jdk/bin:$PATH"
-cd "$(dirname "${BASH_SOURCE[0]}")/BolusApp"
 
 # compile <jungle> <output> [more options]
 compile() {
     local jungle=$1 out=$2
     shift 2
-    # Remove the last build first, so a failed one can't leave an old app looking new.
     rm -f "$out" "$out.debug.xml"
     mkdir -p "$(dirname "$out")"
     # -w shows warnings, -l 1 turns on type checking.
@@ -39,7 +42,7 @@ has_test_code() {
 }
 
 build_for_watch() {
-    local out=bin/BolusApp.prg
+    local out=$release
     compile monkey.jungle "$out" -r
     [[ -s "$out.debug.xml" ]] || fail "no $out.debug.xml, so the app can't be checked for test code"
     if has_test_code "$out"; then

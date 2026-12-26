@@ -19,6 +19,7 @@ class FakeBeta {
         "18-stopping", "19-delivered", "20-delivered-correction", "21-carbs-only-done", "22-stopped", "23-ended-early",
         "24-old-glucose", "25-no-phone", "26-not-sure", "27-not-sure-after-start", "28-cant-tell",
         "29-cant-tell-some-given", "30-checking-after-reopening", "31-stopped-amount-unknown",
+        "32-delivering-just-begun",
         "40-no-dose-off", "41-no-dose-noLoop", "42-no-dose-noData", "43-no-dose-pumpBusy", "44-no-dose-unconfirmed",
         "45-no-dose-maxCarbs", "46-no-dose-saveFailed", "47-no-dose-somethingNew",
         "50-refused-maxIOB", "51-refused-maxBolus", "52-refused-recentBolus", "53-refused-expired",
@@ -79,6 +80,7 @@ class FakeBeta {
         if (_isLive) {
             System.println("SENT " + msg);
         }
+        _model.onSent(msg);
         var type = msg["t"];
         if ("status".equals(type)) {
             if (_status.size() > 0) {
@@ -287,6 +289,10 @@ class FakeBeta {
             case 31:
                 sendDose({ "s" => "stopped", "done" => 0 });
                 break;
+            case 32:
+                _suggestion = 1000;
+                sendDose({ "s" => "delivering", "done" => 2 });
+                break;
             case 70:
                 _status["bg"] = 253;
                 _status["mmol"] = 0;
@@ -329,6 +335,7 @@ class FakeBeta {
     }
 
     private function press(key as Symbol) as Void {
+        _model.onShown(); // as if the screen before had been drawn
         _model.onButton(key);
     }
 

@@ -12,15 +12,17 @@ The watch only asks. Beta makes every safety check, and can say no.
 2. **Choose the carbs** with UP and DOWN, 5 g at a time. Hold to go faster. 0 g asks for a correction.
 3. **START** gets Beta's suggested dose. UP and DOWN change it. A dose of 0 logs the carbs only.
 4. **START** again, then **UP, then START** to give it. That screen cancels itself after 10 seconds.
-5. **Watch it go in.** BACK asks "Stop it?". Closing the app doesn't stop the dose.
+5. **Watch it go in.** BACK asks "Stop it?": START stops it, BACK closes the app and the dose carries on.
 
 Only the buttons work. Touching the screen does nothing.
+
+A swipe right looks like BACK to an app, except that the button never goes down. So the app counts only buttons going down. The simulator reports those; a real 955 hasn't been checked. **If no button does anything on your watch, this is why**, and the app needs changing. BACK won't close it either.
 
 A dose is sent once and never again by itself. If the watch can't tell what happened, it says **"Not sure"** and won't start another dose:
 
 | It says | What to do |
 |---|---|
-| Beta hasn't answered, or stopped answering | Check your phone. The watch keeps asking, and stays locked until Beta answers, even if you close the app |
+| Beta hasn't confirmed it, or stopped answering | Check your phone. The watch keeps asking, and stays locked until Beta answers, even if you close the app |
 | Beta can't tell if it was given | Check your phone, then press START to say you have |
 
 "At least 1.8 of 4.2 U" means that more may have gone in.

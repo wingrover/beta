@@ -41,11 +41,16 @@ class BolusApp extends Application.AppBase {
 
     (:realPhone)
     function send(msg as Dictionary) as Void {
-        Link.send(msg, method(:onSendFailed));
+        Link.send(msg, method(:onSent), method(:onSendFailed));
     }
 
     function onReply(msg as Dictionary) as Void {
         (_model as Model).onReply(msg);
+        WatchUi.requestUpdate();
+    }
+
+    function onSent(msg as Dictionary) as Void {
+        (_model as Model).onSent(msg);
         WatchUi.requestUpdate();
     }
 

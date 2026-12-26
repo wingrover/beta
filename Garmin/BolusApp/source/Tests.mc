@@ -104,11 +104,13 @@ class Bench {
         toCarbs();
         press(:start);
         replyOffer("A", 45, 420);
+        model.onShown();
     }
 
     function toConfirm() as Void {
         toDose();
         press(:start);
+        model.onShown();
     }
 
     // Sends the dose.
@@ -272,6 +274,53 @@ function leavingConfirmClearsTheUp(logger as Test.Logger) as Boolean {
     b.press(:start);
     b.expectCount("give", 0);
     b.expectState(STATE_CONFIRM);
+    return true;
+}
+
+// A press can only be about what was on screen when it was made.
+(:test, :simulator)
+function pressesWaitForTheScreen(logger as Test.Logger) as Boolean {
+    var b = new Bench();
+    b.toCarbs();
+    b.press(:start);
+    b.replyOffer("A", 45, 420);
+    b.model.onButton(:start); // the offer hasn't been drawn
+    b.expectState(STATE_DOSE);
+    b.model.onShown();
+    b.model.onButton(:up);
+    b.model.onButton(:start); // the changed dose hasn't been drawn
+    b.expectState(STATE_DOSE);
+    b.model.onShown();
+    b.model.onButton(:start);
+    b.expectState(STATE_CONFIRM);
+    b.model.onButton(:up);
+    b.model.onButton(:start);
+    b.expectState(STATE_CONFIRM);
+    Test.assert(!b.model.upPressed);
+    b.expectCount("give", 0);
+    b.model.onShown();
+    b.model.onButton(:up);
+    b.model.onButton(:start);
+    b.expectCount("give", 1);
+    return true;
+}
+
+// Such as a call or a notification.
+(:test, :simulator)
+function beingCoveredCancelsConfirm(logger as Test.Logger) as Boolean {
+    var b = new Bench();
+    b.toConfirm();
+    b.press(:up);
+    b.model.onCovered();
+    b.expectState(STATE_DOSE);
+    b.press(:start);
+    b.press(:start);
+    b.expectCount("give", 0);
+
+    var delivering = new Bench();
+    delivering.toDelivering();
+    delivering.model.onCovered();
+    delivering.expectState(STATE_DELIVERING);
     return true;
 }
 
@@ -600,6 +649,49 @@ function missingFiguresMeanNoDosing(logger as Test.Logger) as Boolean {
 }
 
 (:test, :simulator)
+function absurdFiguresAreMissing(logger as Test.Logger) as Boolean {
+    var bad = [
+        ["maxcu", -1], ["maxcu", 50000], ["maxg", -5], ["maxg", 99999], ["step", -5], ["step", 5000],
+        ["bg", -3], ["bg", 40000], ["age", -20]
+    ] as Array<Array>;
+    for (var i = 0; i < bad.size(); i++) {
+        var b = new Bench();
+        b.model.start();
+        var status = b.status();
+        status[bad[i][0]] = bad[i][1];
+        b.model.onReply(status);
+        var label = bad[i][0] + " " + bad[i][1];
+        Test.assertEqualMessage(b.model.state as Number, STATE_BLOCKED as Number, label);
+        Test.assertEqualMessage(b.model.why, "noData", label);
+    }
+
+    var iob = new Bench();
+    iob.model.start();
+    var odd = iob.status();
+    odd["iob"] = 123456;
+    iob.model.onReply(odd);
+    iob.expectState(STATE_CARBS);
+    Test.assert(iob.model.iob == null);
+
+    var doses = [-5, 50000];
+    for (var i = 0; i < doses.size(); i++) {
+        var offer = new Bench();
+        offer.toCarbs();
+        offer.press(:start);
+        offer.replyOffer("A", 45, doses[i]);
+        offer.expectState(STATE_BLOCKED);
+        Test.assertEqual(offer.model.why, "noData");
+        Test.assertEqual(offer.model.suggested, 0);
+    }
+
+    var result = new Bench();
+    result.toDelivering();
+    result.replyResult("A", "endedEarly", -50);
+    Test.assertEqual(result.model.done, 180);
+    return true;
+}
+
+(:test, :simulator)
 function glucoseGrowsOldOnScreen(logger as Test.Logger) as Boolean {
     var b = new Bench();
     b.model.start();
@@ -853,6 +945,68 @@ function givenNeverGoesDown(logger as Test.Logger) as Boolean {
     b.expectState(STATE_DELIVERING);
     b.replyResult("A", "delivering", 9000);
     Test.assertEqual(b.model.done, 420);
+    b.replyResult("A", "unknown", 100);
+    Test.assertEqual(b.model.done, 420);
+    return true;
+}
+
+// An ending comes from the pump's own record, so its amount replaces the estimates before it.
+(:test, :simulator)
+function anEndingSaysHowMuch(logger as Test.Logger) as Boolean {
+    var finals = ["stopped", "endedEarly", "delivered"];
+    for (var i = 0; i < finals.size(); i++) {
+        var b = new Bench();
+        b.toDelivering();
+        b.replyResult("A", "delivering", 300);
+        b.replyResult("A", finals[i], 180);
+        Test.assertEqual(b.model.done, 180);
+
+        var over = new Bench();
+        over.toDelivering();
+        over.replyResult("A", finals[i], 900);
+        Test.assertEqual(over.model.done, 420);
+
+        var missing = new Bench();
+        missing.toDelivering();
+        missing.model.onReply({ "t" => "result", "id" => "A", "s" => finals[i] });
+        Test.assertEqual(missing.model.done, 180);
+    }
+    return true;
+}
+
+// The message has to leave the watch, or closing the app could cancel it.
+(:test, :simulator)
+function backWaitsForTheMessageToLeave(logger as Test.Logger) as Boolean {
+    var give = new Bench();
+    give.toSending();
+    var sentGive = give.last();
+    give.press(:back);
+    Test.assert(!give.closed);
+    give.expectState(STATE_SENDING);
+    give.model.onSent({ "t" => "offer", "g" => 45 }); // an older message
+    give.press(:back);
+    Test.assert(!give.closed);
+    give.model.onSent(sentGive);
+    give.press(:back);
+    Test.assert(give.closed);
+
+    var failed = new Bench();
+    failed.toSending();
+    failed.model.onSendFailed(failed.last());
+    failed.press(:back);
+    Test.assert(failed.closed);
+
+    var stop = new Bench();
+    stop.toStopAsk();
+    stop.press(:start);
+    stop.model.onSent(sentGive);
+    stop.wait(2999);
+    stop.press(:back);
+    Test.assert(!stop.closed);
+    stop.expectState(STATE_STOPPING);
+    stop.wait(1);
+    stop.press(:back);
+    Test.assert(stop.closed);
     return true;
 }
 
@@ -864,51 +1018,88 @@ function backAsksBeforeStopping(logger as Test.Logger) as Boolean {
     b.expectCount("stop", 0);
     b.replyResult("A", "delivering", 200); // news doesn't answer the question
     b.expectState(STATE_STOP_ASK);
-    b.press(:back);
-    b.expectState(STATE_DELIVERING);
-    b.expectCount("stop", 0);
-    Test.assert(!b.closed);
-
-    b.press(:back);
     b.press(:start);
     b.press(:start);
     b.expectState(STATE_STOPPING);
     b.expectCount("stop", 1);
     Test.assertEqual(b.last()["id"], "A");
-    b.replyResult("A", "delivering", 220); // the stop failed
-    b.expectState(STATE_DELIVERING);
-    b.press(:back);
-    b.press(:start);
-    b.expectCount("stop", 2);
     b.replyResult("A", "delivered", 420); // it finished first
     b.expectState(STATE_ENDED);
     return true;
 }
 
-// Beta can take over 10 s to answer a stop. Meanwhile it says "delivering", which means it has not stopped.
+// BACK on "Stop it?" leaves the app, and the dose carries on.
 (:test, :simulator)
-function slowStopIsNotNotSure(logger as Test.Logger) as Boolean {
+function backTwiceLeavesTheDoseRunning(logger as Test.Logger) as Boolean {
+    var b = new Bench();
+    b.toStopAsk();
+    Test.assert(!b.closed);
+    b.press(:back);
+    Test.assert(b.closed);
+    b.expectCount("stop", 0);
+    Test.assertEqual(b.savedId(), "A");
+    b.reopen();
+    b.expectState(STATE_CHECKING);
+    return true;
+}
+
+(:test, :simulator)
+function stopItGoesAwayByItself(logger as Test.Logger) as Boolean {
+    var b = new Bench();
+    b.toStopAsk();
+    b.wait(5000);
+    b.replyResult("A", "delivering", 200); // doesn't start the 10 s again
+    b.wait(4999);
+    b.expectState(STATE_STOP_ASK);
+    b.wait(1);
+    b.expectState(STATE_DELIVERING);
+    b.expectCount("stop", 0);
+    Test.assert(!b.closed);
+    Test.assertEqual(b.savedId(), "A");
+    return true;
+}
+
+// Beta can take over 10 s to answer a stop, and reports of the dose still arrive meanwhile.
+(:test, :simulator)
+function stoppingStaysUntilTheStopHasHadTime(logger as Test.Logger) as Boolean {
     var b = new Bench();
     b.toStopAsk();
     b.press(:start);
-    b.wait(9500);
+    b.replyResult("A", "delivering", 200); // was already on its way
     b.expectState(STATE_STOPPING);
+    Test.assertEqual(b.model.done, 200);
+    b.wait(9500);
     b.expectCount("outcome", 0);
     b.wait(500);
     b.expectCount("outcome", 1);
-    b.replyResult("A", "delivering", 200);
+    b.replyResult("A", "working", 0);
+    b.replyResult("A", "delivering", 210);
+    b.wait(4999);
+    b.replyResult("A", "delivering", 220);
+    b.expectState(STATE_STOPPING);
+    b.wait(1);
+    b.expectState(STATE_STOPPING); // time alone doesn't mean that it is still going in
+    b.replyResult("A", "delivering", 220);
     b.expectState(STATE_DELIVERING);
-    for (var i = 0; i < 6; i++) { // news every 8 s, for well over 30 s
-        b.wait(8000);
-        b.replyResult("A", "delivering", 200);
-    }
-    b.expectState(STATE_DELIVERING);
+
+    // So it can be stopped again.
     b.press(:back);
     b.press(:start);
     b.expectCount("stop", 2);
-    b.replyResult("A", "stopped", 220);
+    b.replyResult("A", "stopped", 230);
     b.expectState(STATE_ENDED);
-    b.expectCount("give", 1);
+
+    var lost = new Bench();
+    lost.toStopAsk();
+    lost.press(:start);
+    lost.replyResult("A", "unknown", 200);
+    lost.expectState(STATE_CANT_TELL);
+
+    var silent = new Bench();
+    silent.toStopAsk();
+    silent.press(:start);
+    silent.wait(30000);
+    silent.expectState(STATE_NOT_SURE);
     return true;
 }
 
@@ -970,6 +1161,13 @@ function refusedGoesBackToTheCarbs(logger as Test.Logger) as Boolean {
     b.press(:start);
     b.expectCount("offer", 2);
     b.expectCount("give", 1);
+
+    // A used offer may have given something, so that one doesn't invite another go.
+    var used = new Bench();
+    used.toSending();
+    used.model.onReply({ "t" => "result", "id" => "A", "s" => "refused", "why" => "used" });
+    used.press(:back);
+    Test.assert(used.closed);
     return true;
 }
 
@@ -977,13 +1175,8 @@ function refusedGoesBackToTheCarbs(logger as Test.Logger) as Boolean {
 function nonsenseIsIgnored(logger as Test.Logger) as Boolean {
     var b = new Bench();
     var nonsense = [
-        {}, { "t" => 5 }, { "t" => "hello" }, { "t" => "status" }, { "t" => "offer" }, { "t" => "result" },
-        { "t" => "offer", "id" => "Z", "g" => 45, "cu" => "9", "ttl" => 60 },
-        { "t" => "offer", "id" => "Z", "g" => 45, "cu" => 420.5, "ttl" => 60 },
-        { "t" => "offer", "id" => "Z", "g" => 45, "cu" => -5, "ttl" => 60 },
-        { "t" => "offer", "id" => "Z", "g" => 45, "cu" => 420 },
-        { "t" => "offer", "id" => 7, "g" => 45, "cu" => 420, "ttl" => 60 },
-        { "t" => "offer", "id" => "Z", "g" => 45, "cu" => 99999999999l, "ttl" => 60 },
+        {}, { "t" => 5 }, { "t" => "hello" }, { "t" => "status" }, { "t" => "offer" }, { "t" => "offer", "id" => "Z", "g" => "45", "cu" => 420, "ttl" => 60 },
+        { "t" => "result" },
         { "t" => "result", "id" => "A" }, { "t" => "result", "id" => "A", "s" => 1 },
         { "t" => "result", "id" => "A", "s" => "exploded" }
     ] as Array<Dictionary>;
@@ -1004,6 +1197,28 @@ function nonsenseIsIgnored(logger as Test.Logger) as Boolean {
     b.model.onReply({ "t" => "result", "id" => "A", "s" => "delivering", "done" => "x" });
     b.expectState(STATE_DELIVERING);
     Test.assertEqual(b.model.done, 0);
+    return true;
+}
+
+// An answer to the open ask that can't be used is missing data. It is never shown.
+(:test, :simulator)
+function unusableOffersAreMissingData(logger as Test.Logger) as Boolean {
+    var offers = [
+        { "t" => "offer", "id" => "Z", "g" => 45, "cu" => "9", "ttl" => 60 },
+        { "t" => "offer", "id" => "Z", "g" => 45, "cu" => 420.5, "ttl" => 60 },
+        { "t" => "offer", "id" => "Z", "g" => 45, "cu" => 420 },
+        { "t" => "offer", "id" => "Z", "g" => 45, "cu" => 420, "ttl" => -1 },
+        { "t" => "offer", "id" => 7, "g" => 45, "cu" => 420, "ttl" => 60 },
+        { "t" => "offer", "id" => "Z", "g" => 45, "cu" => 99999999999l, "ttl" => 60 }
+    ] as Array<Dictionary>;
+    for (var i = 0; i < offers.size(); i++) {
+        var b = new Bench();
+        b.toCarbs();
+        b.press(:start);
+        b.model.onReply(offers[i]);
+        b.expectState(STATE_BLOCKED);
+        Test.assertEqual(b.model.why, "noData");
+    }
     return true;
 }
 
@@ -1115,17 +1330,52 @@ function squeezingBothButtonsDoesNotSend(logger as Test.Logger) as Boolean {
     return true;
 }
 
-// In case the watch reports only finished presses.
+// A swipe right arrives as a finished press of BACK, with no sign of the button going down. Nor does anything else
+// count without that, even before the first real press.
 (:test, :simulator)
-function worksWithoutPressEvents(logger as Test.Logger) as Boolean {
+function onlyRealPressesCount(logger as Test.Logger) as Boolean {
+    var keys = [WatchUi.KEY_ESC, WatchUi.KEY_UP, WatchUi.KEY_DOWN, WatchUi.KEY_ENTER] as Array<WatchUi.Key>;
     var b = new Bench();
-    b.toConfirm();
+    b.toDose();
     var buttons = new Buttons(b.model, b.method(:close));
-    buttons.onKey(keyEvent(WatchUi.KEY_UP));
-    buttons.onKey(keyEvent(WatchUi.KEY_ENTER));
-    b.expectCount("give", 1);
-    buttons.onKey(keyEvent(WatchUi.KEY_ESC));
-    Test.assert(b.closed);
+    for (var i = 0; i < keys.size(); i++) {
+        Test.assert(buttons.onKey(keyEvent(keys[i])));
+        b.expectState(STATE_DOSE);
+        Test.assertEqual(b.model.centiunits, 420);
+    }
+    Test.assert(!b.closed);
+    return true;
+}
+
+(:test, :simulator)
+function aLongHoldEnds(logger as Test.Logger) as Boolean {
+    var b = new Bench();
+    b.model.start();
+    var status = b.status();
+    status["maxg"] = 1000;
+    b.model.onReply(status);
+    var buttons = new Buttons(b.model, b.method(:close));
+    buttons.onKeyPressed(keyEvent(WatchUi.KEY_UP));
+    for (var i = 0; i < 100; i++) {
+        buttons.onHoldTick();
+    }
+    var seconds = 10;
+    var most = 5 + 5 * (seconds * 1000 / Buttons.TICK_MS - Buttons.TICKS_BEFORE_REPEAT);
+    Test.assertEqual(b.model.grams, most);
+    // UP is still down, so START doesn't count yet.
+    buttons.onKeyPressed(keyEvent(WatchUi.KEY_ENTER));
+    b.expectCount("offer", 0);
+
+    // The watch may call a long UP the menu button when it is let go.
+    var menu = new Bench();
+    menu.toCarbs();
+    var other = new Buttons(menu.model, menu.method(:close));
+    other.onKeyPressed(keyEvent(WatchUi.KEY_UP));
+    other.onKeyReleased(keyEvent(WatchUi.KEY_MENU));
+    for (var i = 0; i < 10; i++) {
+        other.onHoldTick();
+    }
+    Test.assertEqual(menu.model.grams, 50);
     return true;
 }
 

@@ -35,6 +35,7 @@ class Screens extends WatchUi.View {
     // Something has covered the app, or it is closing.
     function onHide() as Void {
         _buttons.letGo();
+        model.onCovered();
     }
 
     function onUpdate(dc as Graphics.Dc) as Void {
@@ -105,14 +106,14 @@ class Screens extends WatchUi.View {
                 text(78, 28, YELLOW, "Stop it?");
                 text(120, 22, WHITE, soFar());
                 text(168, 21, RED, "START: stop now");
-                text(198, 21, GREY, "BACK: keep going");
+                text(196, 18, GREY, "BACK: close, keeps going");
                 break;
             case STATE_STOPPING:
                 text(84, 28, YELLOW, "Stopping...");
                 text(126, 22, WHITE, soFar());
                 text(162, 19, GREY, "If this takes long,");
                 text(184, 19, GREY, "stop it on your phone.");
-                hint("BACK: close");
+                closeHint();
                 break;
             case STATE_NOT_SURE:
                 drawNotSure(asked);
@@ -275,7 +276,14 @@ class Screens extends WatchUi.View {
         text(134, 48, WHITE, Words.request(model.grams, model.centiunits));
         text(166, 20, WHITE, line);
         text(194, 18, GREY, "Closing won't stop it.");
-        hint("BACK: close");
+        closeHint();
+    }
+
+    // Hidden for the moment that BACK waits for the message to leave the watch.
+    private function closeHint() as Void {
+        if (model.canClose()) {
+            hint("BACK: close");
+        }
     }
 
     private function drawNotSure(asked as String) as Void {
@@ -284,8 +292,9 @@ class Screens extends WatchUi.View {
             text(104, 21, WHITE, "Beta stopped answering.");
             text(130, 21, WHITE, (model.done > 0) ? atLeast() : asked + " was sent.");
         } else {
-            text(104, 21, WHITE, asked + " was sent, but");
-            text(130, 21, WHITE, "Beta hasn't answered.");
+            // Not "was sent": the app may have closed after saving the dose and before sending it.
+            text(104, 21, WHITE, "Beta hasn't");
+            text(130, 21, WHITE, "confirmed " + asked + ".");
         }
         text(166, 20, YELLOW, "Check your phone");
         text(190, 20, YELLOW, "before dosing again.");
@@ -337,6 +346,13 @@ class Screens extends WatchUi.View {
                 hint("BACK: close");
                 return;
         }
+        if ("used".equals(model.why)) { // what the offer was used for isn't known, so nothing is said about it
+            text(90, 25, YELLOW, "That offer was");
+            text(118, 25, YELLOW, "already used.");
+            text(158, 21, WHITE, "Check your phone.");
+            hint("BACK: close");
+            return;
+        }
         // Refused.
         var reason = Words.reason(model.why, asked, model.grams);
         text(80, 28, YELLOW, "Not given");
@@ -373,15 +389,19 @@ class Screens extends WatchUi.View {
     // A ring near the edge, filled clockwise from the top.
     private function ring(color as Number, part as Number, whole as Number) as Void {
         var dc = _dc as Graphics.Dc;
-        if (part <= 0 || whole <= 0) {
+        if (whole <= 0 || part <= 0) {
             return;
+        }
+        var degrees = 360 * part / whole;
+        if (degrees == 0) {
+            return; // an arc that ends where it starts is drawn as a whole ring
         }
         dc.setColor(color, Graphics.COLOR_TRANSPARENT);
         dc.setPenWidth(8);
         if (part >= whole) {
             dc.drawCircle(MIDDLE, MIDDLE, 118);
         } else {
-            dc.drawArc(MIDDLE, MIDDLE, 118, Graphics.ARC_CLOCKWISE, 90, 90 - 360 * part / whole);
+            dc.drawArc(MIDDLE, MIDDLE, 118, Graphics.ARC_CLOCKWISE, 90, 90 - degrees);
         }
     }
 

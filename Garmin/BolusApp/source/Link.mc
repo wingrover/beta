@@ -18,9 +18,9 @@ module Link {
         receiver.listen();
     }
 
-    // Sends once. If the watch can't hand the message over, onFail is called with it and nothing is resent.
-    function send(msg as Dictionary, onFail as MessageHandler) as Void {
-        Communications.transmit(msg as Communications.TransmitType, {}, new SendListener(msg, onFail));
+    // Sends once, and never again. Then calls onSent, or onFail if the watch couldn't hand the message over.
+    function send(msg as Dictionary, onSent as MessageHandler, onFail as MessageHandler) as Void {
+        Communications.transmit(msg as Communications.TransmitType, {}, new SendListener(msg, onSent, onFail));
     }
 
     class Receiver {
@@ -42,16 +42,19 @@ module Link {
 
     class SendListener extends Communications.ConnectionListener {
         private var _msg as Dictionary;
+        private var _onSent as MessageHandler;
         private var _onFail as MessageHandler;
 
-        function initialize(msg as Dictionary, onFail as MessageHandler) {
+        function initialize(msg as Dictionary, onSent as MessageHandler, onFail as MessageHandler) {
             ConnectionListener.initialize();
             _msg = msg;
+            _onSent = onSent;
             _onFail = onFail;
         }
 
         // The message left the watch. That does not mean Beta has read it.
         function onComplete() as Void {
+            _onSent.invoke(_msg);
         }
 
         function onError() as Void {
