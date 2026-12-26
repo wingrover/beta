@@ -289,6 +289,38 @@ private func ago(_ seconds: TimeInterval) -> Date { now.addingTimeInterval(-seco
             #expect(typed.amount == 2)
         }
 
+        @Test("A recommendation copied for external insulin never becomes a pump dose") func copiedForExternal() {
+            let (state, _) = screen()
+            state.externalInsulin = true
+            state.isDoseReady = true
+            state.useRecommendation()
+            #expect(state.amount == 4)
+            state.externalInsulin = false
+            #expect(state.amount == 0)
+            #expect(state.isFollowingBolus)
+            #expect(state.isWaitingForDose)
+        }
+
+        @Test("A dose typed for external insulin stays when External is unticked") func typedForExternal() {
+            let (state, _) = screen()
+            state.externalInsulin = true
+            type(2, on: state)
+            state.externalInsulin = false
+            #expect(state.amount == 2)
+            #expect(!state.isFollowingBolus)
+        }
+
+        @Test("An older refusal does not hide that the figures are too old") func oldRefusal() {
+            for isTap in [true, false] {
+                let (state, beta) = screen()
+                #expect(!state.mayUseBolus(shown: 3))
+                #expect(state.notice == .doseChanged)
+                beta.clock = now.addingTimeInterval(3600)
+                if isTap { #expect(!state.mayUseBolus(shown: 4)) } else { state.fillInFollowedBolus() }
+                #expect(state.notice == .oldGlucose)
+            }
+        }
+
         @Test("After any change, a tap is refused until the dose is worked out again") func waitsForDose() {
             let changes: [(Treatments.StateModel) -> Void] = [
                 { $0.carbs = 20 },

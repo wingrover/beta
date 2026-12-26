@@ -171,7 +171,7 @@ extension Treatments {
             didSet {
                 guard externalInsulin != oldValue else { return }
                 ageNotice = nil
-                // A dose Beta filled in was meant for the pump.
+                // A dose from Beta was meant for the pump, or copied for external insulin. It must not become the other.
                 if !userEditedBolus { amount = 0 }
                 entryChanged()
             }
@@ -638,6 +638,7 @@ extension Treatments {
         func fillInFollowedBolus() {
             guard !externalInsulin, !isSubmitting else { return }
             ageNotice = tooOld
+            if isFollowingBolus, ageNotice != nil { tapNotice = nil }
             if let followed = QuickMeal.followedBolus(
                 recommended: insulinCalculated, glucoseDate: latestGlucoseDate, loopDate: services.lastLoopDate(),
                 now: services.now(), userEdited: userEditedBolus
@@ -669,11 +670,11 @@ extension Treatments {
             ageNotice = tooOld
             guard ageNotice == nil else { return }
 
+            // Not the user's own amount, even when copied for external insulin: unticking External then clears it.
+            userEditedBolus = false
             if externalInsulin {
-                userEditedBolus = true
                 amount = insulinCalculated
             } else {
-                userEditedBolus = false
                 fillInFollowedBolus()
                 // This recommendation was worked out with the typed dose in the forecast.
                 recalculateDose()
@@ -688,6 +689,7 @@ extension Treatments {
                 if let tooOld {
                     amount = 0
                     ageNotice = tooOld
+                    tapNotice = nil
                     recalculateDose()
                     return false
                 }
