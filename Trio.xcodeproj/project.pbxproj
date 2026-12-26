@@ -420,10 +420,12 @@
 		C164AFAD92480C5EAE02FBDE /* AppReadiness.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7044733EF162F6CB92C6601E /* AppReadiness.swift */; };
 		48B94F200B5732F1DE93C90B /* CarbWidget.swift in Sources */ = {isa = PBXBuildFile; fileRef = D682221BAFB51FAB61E621DF /* CarbWidget.swift */; };
 		A21ADF94A335C5465077C4C9 /* CarbWidget.swift in Sources */ = {isa = PBXBuildFile; fileRef = D682221BAFB51FAB61E621DF /* CarbWidget.swift */; };
+		A89CEFE84E646A6A548A271E /* QuickMeal.swift in Sources */ = {isa = PBXBuildFile; fileRef = C218F6FB7C9F386F6D7AAA22 /* QuickMeal.swift */; };
 		7C4E19D3A85B2F06E1D94B3A /* BolusOfferLive.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A9D03E7C1F84B62D70E8C15 /* BolusOfferLive.swift */; };
 		98861B1BE32F7A772BBF1437 /* BolusOffer.swift in Sources */ = {isa = PBXBuildFile; fileRef = C262DD35699AF3D77FF1BFA2 /* BolusOffer.swift */; };
 		41BACA5FB7CAF8B8D640DDF5 /* BolusOffer.swift in Sources */ = {isa = PBXBuildFile; fileRef = C262DD35699AF3D77FF1BFA2 /* BolusOffer.swift */; };
 		B1C0FE0400FFBED7C98364FC /* BolusOfferTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4BF207D9E2F81ACD0706181C /* BolusOfferTests.swift */; };
+		C66809FDADC3B51CF80291C6 /* QuickMealTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6745613C8B298AE22334AF24 /* QuickMealTests.swift */; };
 		6EADD581738D64431902AC0A /* (null) in Sources */ = {isa = PBXBuildFile; };
 		71D44AAB2CA5F5EA0036EE9E /* AlertPermissionsChecker.swift in Sources */ = {isa = PBXBuildFile; fileRef = 71D44AAA2CA5F5EA0036EE9E /* AlertPermissionsChecker.swift */; };
 		72F1BD388F42FCA6C52E4500 /* ConfigEditorProvider.swift in Sources */ = {isa = PBXBuildFile; fileRef = 44080E4709E3AE4B73054563 /* ConfigEditorProvider.swift */; };
@@ -1515,9 +1517,11 @@
 		73AE54E6DA86A54010B83BBA /* WatchBolusTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WatchBolusTests.swift; sourceTree = "<group>"; };
 		7044733EF162F6CB92C6601E /* AppReadiness.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppReadiness.swift; sourceTree = "<group>"; };
 		D682221BAFB51FAB61E621DF /* CarbWidget.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CarbWidget.swift; sourceTree = "<group>"; };
+		C218F6FB7C9F386F6D7AAA22 /* QuickMeal.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = QuickMeal.swift; sourceTree = "<group>"; };
 		C262DD35699AF3D77FF1BFA2 /* BolusOffer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BolusOffer.swift; sourceTree = "<group>"; };
 		5A9D03E7C1F84B62D70E8C15 /* BolusOfferLive.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BolusOfferLive.swift; sourceTree = "<group>"; };
 		4BF207D9E2F81ACD0706181C /* BolusOfferTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BolusOfferTests.swift; sourceTree = "<group>"; };
+		6745613C8B298AE22334AF24 /* QuickMealTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = QuickMealTests.swift; sourceTree = "<group>"; };
 		71D44AAA2CA5F5EA0036EE9E /* AlertPermissionsChecker.swift */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.swift; path = AlertPermissionsChecker.swift; sourceTree = "<group>"; };
 		79BDA519C9B890FD9A5DFCF3 /* ISFEditorDataFlow.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = ISFEditorDataFlow.swift; sourceTree = "<group>"; };
 		7E22146D3DF4853786C78132 /* CarbRatioEditorDataFlow.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = CarbRatioEditorDataFlow.swift; sourceTree = "<group>"; };
@@ -2968,6 +2972,7 @@
 				38A9260425F012D8009E3739 /* CarbRatios.swift */,
 				38D0B3D825EC07C400CB6E88 /* CarbsEntry.swift */,
 				D682221BAFB51FAB61E621DF /* CarbWidget.swift */,
+				C218F6FB7C9F386F6D7AAA22 /* QuickMeal.swift */,
 				C1A0DE000000000000000005 /* CarbsEntry+LoopKit.swift */,
 				19D4E4EA29FC6A9F00351451 /* Charts.swift */,
 				DD6D67E32C9C253500660C9B /* ColorSchemeOption.swift */,
@@ -3243,6 +3248,7 @@
 				AE7236FA955DE43D153C24BA /* CarbWidgetTests.swift */,
 				73AE54E6DA86A54010B83BBA /* WatchBolusTests.swift */,
 				4BF207D9E2F81ACD0706181C /* BolusOfferTests.swift */,
+				6745613C8B298AE22334AF24 /* QuickMealTests.swift */,
 				BD11A000000000000000A013 /* TandemKitAlertEmissionTests.swift */,
 				BD11A000000000000000A014 /* AlertColdStartReplayTests.swift */,
 				BD11A000000000000000A012 /* RileyLinkKitAlertEmissionTests.swift */,
@@ -5911,6 +5917,7 @@
 				D83832FD1F247557F8A89BCE /* CarbWidgetIntents.swift in Sources */,
 				C164AFAD92480C5EAE02FBDE /* AppReadiness.swift in Sources */,
 				A21ADF94A335C5465077C4C9 /* CarbWidget.swift in Sources */,
+				A89CEFE84E646A6A548A271E /* QuickMeal.swift in Sources */,
 				98861B1BE32F7A772BBF1437 /* BolusOffer.swift in Sources */,
 				7C4E19D3A85B2F06E1D94B3A /* BolusOfferLive.swift in Sources */,
 				195D80B92AF697F700D25097 /* DynamicSettingsProvider.swift in Sources */,
@@ -6079,6 +6086,7 @@
 				78F04EE8E5C7A418532C65E8 /* CarbWidgetTests.swift in Sources */,
 				C6E5B595EC92E316D896D138 /* WatchBolusTests.swift in Sources */,
 				B1C0FE0400FFBED7C98364FC /* BolusOfferTests.swift in Sources */,
+				C66809FDADC3B51CF80291C6 /* QuickMealTests.swift in Sources */,
 				BD11A001000000000000A013 /* TandemKitAlertEmissionTests.swift in Sources */,
 				BD11A001000000000000A014 /* AlertColdStartReplayTests.swift in Sources */,
 				BD11A001000000000000A012 /* RileyLinkKitAlertEmissionTests.swift in Sources */,
