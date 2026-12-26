@@ -501,3 +501,577 @@ import Testing
         #expect(ledger.claim(id: offer.id, grams: 45, centiunits: 420) == .notFound)
     }
 }
+
+/// A pretend pump, storage and clock. It notes each call that matters, in order.
+/// The `during…` hooks run in the middle of a call, to act out what can happen while the service is waiting.
+private final class FakeBeta: @unchecked Sendable {
+    let start = Date(timeIntervalSince1970: 1_800_000_000)
+    var now: Date
+    var status: WatchBolusStatus
+    var suggestion: Decimal = 4.2
+    var checkResult: WatchBolus.Reason?
+    var carbsFail = false
+    var enactResult = WatchBolusEnact.accepted
+    var cancelResult = true
+
+    var duringSuggest: () async -> Void = {}
+    var duringCheck: () async -> Void = {}
+    var duringSaveCarbs: () async -> Void = {}
+    var duringEnact: () async -> Void = {}
+    var duringCancel: () async -> Void = {}
+
+    private let lock = NSLock()
+    private var recordedCalls: [String] = []
+    private(set) var enactedUnits: [Decimal] = []
+    private(set) var savedGrams: [Int] = []
+
+    init() {
+        now = start
+        status = WatchBolusStatus(
+            glucose: 140, glucoseDate: start.addingTimeInterval(-90), trend: "Flat", mmol: true, iob: 1.25,
+            step: 0.05, maxBolus: 10, maxCarbs: 250, allowed: true, pumpBusy: false
+        )
+    }
+
+    var calls: [String] { lock.withLock { recordedCalls } }
+    func forgetCalls() { lock.withLock { recordedCalls = [] } }
+    private func record(_ call: String) { lock.withLock { recordedCalls.append(call) } }
+
+    var actions: WatchBolusActions {
+        WatchBolusActions(
+            status: { self.status },
+            suggest: { _ in
+                self.record("suggest")
+                await self.duringSuggest()
+                return self.suggestion
+            },
+            check: { _ in
+                self.record("check")
+                await self.duringCheck()
+                return self.checkResult
+            },
+            saveCarbs: { grams in
+                self.record("saveCarbs")
+                self.lock.withLock { self.savedGrams.append(grams) }
+                await self.duringSaveCarbs()
+                if self.carbsFail { throw CocoaError(.fileWriteUnknown) }
+            },
+            enact: { units in
+                self.record("enact")
+                self.lock.withLock { self.enactedUnits.append(units) }
+                await self.duringEnact()
+                return self.enactResult
+            },
+            cancel: {
+                self.record("cancel")
+                await self.duringCancel()
+                return self.cancelResult
+            }
+        )
+    }
+}
+
+@Suite("Watch bolus: rules") final class WatchBolusServiceTests {
+    private let folder: URL
+    private let beta = FakeBeta()
+    private let ledger: WatchBolusLedger
+    private let service: WatchBolusService
+
+    init() throws {
+        folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let beta = self.beta
+        ledger = WatchBolusLedger(file: folder.appendingPathComponent("ledger.json"), now: { beta.now })
+        service = WatchBolusService(ledger: ledger, actions: beta.actions, now: { beta.now })
+    }
+
+    deinit { try? FileManager.default.removeItem(at: folder) }
+
+    /// The parts of a reply the tests look at.
+    private struct Reply: Equatable {
+        var state: String?
+        var why: String?
+        var done: Int?
+
+        init(_ message: [String: Any]?) {
+            state = (message?["s"] ?? message?["t"]) as? String
+            why = message?["why"] as? String
+            done = message?["done"] as? Int
+        }
+
+        init(_ state: String, why: String? = nil, done: Int? = 0) {
+            self.state = state
+            self.why = why
+            self.done = done
+        }
+
+        static func no(_ why: String) -> Reply { Reply("no", why: why, done: nil) }
+    }
+
+    /// Every request must get exactly one answer.
+    private func message(_ request: WatchBolus.Request) async -> [String: Any]? {
+        nonisolated(unsafe) var replies: [[String: Any]] = []
+        await service.handle(request) { replies.append($0) }
+        #expect(replies.count == 1)
+        return replies.first
+    }
+
+    private func send(_ request: WatchBolus.Request) async -> Reply { Reply(await message(request)) }
+
+    private func progress(_ fraction: Decimal?) async -> Reply? {
+        nonisolated(unsafe) var replies: [[String: Any]] = []
+        await service.progress(fraction) { replies.append($0) }
+        #expect(replies.count <= 1)
+        return replies.first.map { Reply($0) }
+    }
+
+    /// Makes an offer straight in the ledger, so that only the `give` is being tested.
+    private func offer(grams: Int = 45, centiunits: Int = 420) throws -> String {
+        try #require(ledger.offer(grams: grams, centiunits: centiunits)).id
+    }
+
+    private func give(_ id: String, grams: Int = 45, centiunits: Int = 420) async -> Reply {
+        await send(.give(id: id, grams: grams, centiunits: centiunits))
+    }
+
+    private func startDose() async throws -> String {
+        let id = try offer()
+        #expect(await give(id) == Reply("delivering"))
+        beta.forgetCalls()
+        return id
+    }
+
+    // MARK: Giving
+
+    @Test("A dose is checked, then carbs are saved, then the pump is told") func giveRunsInOrder() async throws {
+        let id = try offer()
+        #expect(await give(id) == Reply("delivering"))
+        #expect(beta.calls == ["check", "saveCarbs", "enact"])
+        #expect(beta.savedGrams == [45])
+        #expect(beta.enactedUnits == [Decimal(string: "4.2")!])
+        #expect(ledger.entry(id)?.phase == .delivering)
+    }
+
+    @Test("The offer is used up before any check runs") func claimComesFirst() async throws {
+        let id = try offer()
+        beta.duringCheck = { #expect(self.ledger.entry(id)?.phase == .working) }
+        _ = await give(id)
+        #expect(beta.calls.contains("check"))
+    }
+
+    @Test("If any check fails, no carbs are saved and nothing is given", arguments: [
+        WatchBolus.Reason.off, .oldGlucose, .noData, .maxCarbs, .maxBolus, .maxIOB, .recentBolus, .pumpBusy
+    ]) func failedChecksTouchNothing(reason: WatchBolus.Reason) async throws {
+        switch reason {
+        case .off: beta.status.allowed = false
+        case .oldGlucose: beta.status.glucoseDate = beta.start.addingTimeInterval(-601)
+        case .noData: beta.status.iob = nil
+        case .maxCarbs: beta.status.maxCarbs = 44
+        case .pumpBusy: beta.status.pumpBusy = true
+        default: beta.checkResult = reason
+        }
+        let id = try offer()
+        #expect(await give(id) == Reply("refused", why: reason.rawValue))
+        #expect(!beta.calls.contains("saveCarbs"))
+        #expect(!beta.calls.contains("enact"))
+        #expect(ledger.entry(id)?.phase == .refused, "Recorded, not only replied")
+        #expect(ledger.entry(id)?.reason == reason)
+
+        // Putting it right doesn't bring the offer back.
+        beta.status = FakeBeta().status
+        beta.checkResult = nil
+        #expect(await give(id) == Reply("refused", why: reason.rawValue))
+        #expect(!beta.calls.contains("enact"))
+    }
+
+    @Test("Any missing figure means no dose") func missingDataRefuses() async throws {
+        let good = beta.status
+        let breakages: [(inout WatchBolusStatus) -> Void] = [
+            { $0.glucose = nil }, { $0.glucoseDate = nil }, { $0.iob = nil }, { $0.step = 0 }
+        ]
+        for breakIt in breakages {
+            beta.status = good
+            breakIt(&beta.status)
+            #expect(await give(try offer()) == Reply("refused", why: "noData"))
+        }
+        #expect(beta.calls.isEmpty)
+    }
+
+    @Test("Glucose can be 10 minutes old, or up to a minute ahead") func glucoseAgeLimit() async throws {
+        for (age, isAllowed) in [(600, true), (601, false), (-60, true), (-61, false)] {
+            let fresh = try WatchBolusServiceTests()
+            fresh.beta.status.glucoseDate = fresh.beta.start.addingTimeInterval(-TimeInterval(age))
+            let expected = isAllowed ? Reply("delivering") : Reply("refused", why: "oldGlucose")
+            #expect(await fresh.give(try fresh.offer()) == expected, "age \(age)")
+            #expect(fresh.beta.calls.contains("enact") == isAllowed)
+        }
+    }
+
+    @Test("A dose confirmed too late does nothing") func lateGiveDoesNothing() async throws {
+        let id = try offer()
+        beta.now += 60
+        #expect(await give(id) == Reply("refused", why: "expired"))
+        #expect(await give(id) == Reply("refused", why: "expired"))
+        #expect(beta.calls.isEmpty)
+    }
+
+    @Test("The same message twice gives one dose") func repeatedGiveDosesOnce() async throws {
+        let id = try offer()
+        // The copy arrives while the first is still being worked on.
+        beta.duringSaveCarbs = { #expect(await self.give(id) == Reply("working")) }
+        #expect(await give(id) == Reply("delivering"))
+        _ = await progress(0.43)
+        #expect(await give(id) == Reply("delivering", done: 180), "A repeat reports the first one's live figure")
+        #expect(beta.calls == ["check", "saveCarbs", "enact"])
+    }
+
+    @Test("Twenty copies at once give one dose") func twentyGivesAtOnce() async throws {
+        let id = try offer()
+        await withTaskGroup(of: Void.self) { group in
+            for _ in 0 ..< 20 {
+                group.addTask { await self.service.handle(.give(id: id, grams: 45, centiunits: 420)) { _ in } }
+            }
+        }
+        #expect(beta.calls == ["check", "saveCarbs", "enact"])
+    }
+
+    @Test("Wrong grams or an unknown offer isn't found") func unknownOfferIsNotFound() async throws {
+        let id = try offer()
+        #expect(await give(id, grams: 60) == Reply("notFound", done: nil))
+        #expect(await give("nope") == Reply("notFound", done: nil))
+        #expect(beta.calls.isEmpty)
+    }
+
+    @Test("If the offer can't be marked as used, nothing is given") func unsavedClaimRefuses() async throws {
+        let id = try offer()
+        try FileManager.default.removeItem(at: folder)
+        #expect(await give(id) == Reply("refused", why: "saveFailed"))
+        #expect(await send(.offer(grams: 45)) == .no("saveFailed"))
+        #expect(!beta.calls.contains("enact"))
+        #expect(!beta.calls.contains("saveCarbs"))
+    }
+
+    @Test("If carbs can't be saved, no bolus is given") func carbsFailStopsBolus() async throws {
+        beta.carbsFail = true
+        #expect(await give(try offer()) == Reply("refused", why: "saveFailed"))
+        #expect(beta.calls == ["check", "saveCarbs"])
+    }
+
+    @Test("If the pump says no after carbs were saved, the reply says so") func pumpRefusesAfterCarbs() async throws {
+        beta.enactResult = .refused
+        #expect(await give(try offer()) == Reply("carbsNotBolus", why: "pumpBusy"))
+        #expect(await give(try offer(grams: 0), grams: 0) == Reply("refused", why: "pumpBusy"))
+        #expect(beta.savedGrams == [45])
+    }
+
+    @Test("If the pump may have started, the answer is unknown") func pumpErrorIsUnknown() async throws {
+        beta.enactResult = .unknown
+        let id = try offer()
+        #expect(await give(id) == Reply("unknown"))
+        #expect(await give(try offer(grams: 0), grams: 0) == Reply("unknown"))
+        #expect(await give(id) == Reply("unknown"))
+        #expect(beta.enactedUnits.count == 2)
+    }
+
+    @Test("A dose of 0 only logs carbs") func zeroUnitsLogsCarbsOnly() async throws {
+        #expect(await give(try offer(), centiunits: 0) == Reply("carbsOnly"))
+        #expect(beta.calls == ["saveCarbs"])
+        #expect(await give(try offer(grams: 0), grams: 0, centiunits: 0) == Reply("refused", why: "badRequest"))
+        #expect(beta.calls == ["saveCarbs"])
+    }
+
+    @Test("A dose the pump can't give exactly is refused, not rounded") func doseMustFitTheStep() async throws {
+        #expect(await give(try offer(), centiunits: 423) == Reply("refused", why: "badRequest"))
+        #expect(beta.calls.isEmpty)
+        // A step that came from a Double carries a trace of error, which must not matter.
+        beta.status.step = Decimal(string: "0.05000000000000001")!
+        #expect(await give(try offer(), centiunits: 425) == Reply("delivering"))
+    }
+
+    // MARK: Being held up part way
+
+    @Test("Held up before the carbs are saved: nothing happens", arguments: [25, 600, -1]) func lateBeforeCarbs(
+        delay: TimeInterval
+    ) async throws {
+        beta.duringCheck = { self.beta.now += delay }
+        #expect(await give(try offer()) == Reply("refused", why: "expired"))
+        #expect(beta.calls == ["check"])
+    }
+
+    @Test("Held up while the carbs are saved: no bolus, and the reply says so", arguments: [25, 600, -1]) func lateBeforePump(
+        delay: TimeInterval
+    ) async throws {
+        beta.duringSaveCarbs = { self.beta.now += delay }
+        #expect(await give(try offer()) == Reply("carbsNotBolus", why: "expired"))
+        #expect(beta.calls == ["check", "saveCarbs"])
+    }
+
+    @Test("Held up with no carbs: refused") func lateWithoutCarbs() async throws {
+        beta.duringCheck = { self.beta.now += 25 }
+        #expect(await give(try offer(grams: 0), grams: 0) == Reply("refused", why: "expired"))
+        #expect(beta.calls == ["check"])
+    }
+
+    @Test("Just inside the time limit still works") func justInTime() async throws {
+        beta.duringSaveCarbs = { self.beta.now += 24 }
+        #expect(await give(try offer()) == Reply("delivering"))
+    }
+
+    // MARK: Progress
+
+    @Test("Progress ends as delivered or ended early") func progressEnds() async throws {
+        let full = try await startDose()
+        #expect(await progress(0.43) == Reply("delivering", done: 180))
+        #expect(await progress(1) == Reply("delivered", done: 420))
+        #expect(await progress(nil) == nil)
+        #expect(ledger.entry(full)?.doneCentiunits == 420)
+
+        let short = try await startDose()
+        #expect(await progress(0.43) == Reply("delivering", done: 180))
+        #expect(await send(.outcome(id: short)) == Reply("delivering", done: 180))
+        #expect(ledger.entry(short)?.doneCentiunits == 0, "Progress isn't written to storage")
+        #expect(await progress(nil) == Reply("endedEarly", done: 180))
+        #expect(ledger.entry(short)?.doneCentiunits == 180)
+    }
+
+    @Test("A trace of rounding error still counts as complete") func nearlyOneIsComplete() async throws {
+        _ = try await startDose()
+        #expect(await progress(Decimal(string: "0.9999999999999998")!) == Reply("delivered", done: 420))
+    }
+
+    @Test("An idle pump's nil doesn't end a dose that hasn't shown progress") func firstNilIsIgnored() async throws {
+        let id = try await startDose()
+        #expect(await progress(nil) == nil)
+        #expect(await send(.outcome(id: id)) == Reply("delivering"))
+        #expect(await progress(0.5) == Reply("delivering", done: 210))
+    }
+
+    @Test("A dose that vanishes at 0 is unknown, not 'none given'") func endingAtZeroIsUnknown() async throws {
+        _ = try await startDose()
+        #expect(await progress(0) == Reply("delivering"))
+        #expect(await progress(nil) == Reply("unknown"))
+    }
+
+    @Test("Progress with no dose of ours is ignored") func otherProgressIsIgnored() async throws {
+        #expect(await progress(0.5) == nil)
+        #expect(await progress(nil) == nil)
+        // The loop's own bolus, before the pump has been asked for ours.
+        beta.duringSaveCarbs = {
+            #expect(await self.progress(0.9) == nil)
+            #expect(await self.progress(1) == nil)
+            #expect(await self.progress(nil) == nil)
+        }
+        #expect(await give(try offer()) == Reply("delivering"))
+    }
+
+    @Test("Progress that arrives before the pump's answer isn't lost") func earlyProgressIsKept() async throws {
+        beta.duringEnact = { #expect(await self.progress(0.43) == nil) }
+        #expect(await give(try offer()) == Reply("delivering", done: 180))
+        #expect(await progress(nil) == Reply("endedEarly", done: 180))
+
+        beta.duringEnact = {
+            _ = await self.progress(0.43)
+            _ = await self.progress(1)
+            _ = await self.progress(nil)
+        }
+        #expect(await give(try offer()) == Reply("delivered", done: 420))
+
+        beta.duringEnact = {
+            _ = await self.progress(0.43)
+            _ = await self.progress(nil)
+        }
+        #expect(await give(try offer()) == Reply("endedEarly", done: 180))
+    }
+
+    @Test("Another bolus finishing just before ours starts isn't taken for ours") func earlierBolusIsNotOurs() async throws {
+        beta.duringEnact = {
+            _ = await self.progress(1)
+            _ = await self.progress(nil)
+            _ = await self.progress(0)
+        }
+        #expect(await give(try offer()) == Reply("delivering"))
+        #expect(await progress(1) == Reply("delivered", done: 420))
+    }
+
+    @Test("The pump's own answer beats any progress seen") func refusalBeatsProgress() async throws {
+        beta.duringEnact = {
+            _ = await self.progress(1)
+            _ = await self.progress(nil)
+        }
+        beta.enactResult = .refused
+        #expect(await give(try offer()) == Reply("carbsNotBolus", why: "pumpBusy"))
+        beta.enactResult = .unknown
+        #expect(await give(try offer()) == Reply("unknown"))
+    }
+
+    // MARK: Stopping
+
+    @Test("Stop only stops its own dose") func stopOnlyStopsItsOwnDose() async throws {
+        let finished = try await startDose()
+        _ = await progress(1)
+        let id = try await startDose()
+        _ = await progress(0.43)
+
+        #expect(await send(.stop(id: "nope")) == Reply("notFound", done: nil))
+        #expect(await send(.stop(id: finished)) == Reply("delivered", done: 420))
+        #expect(beta.calls.isEmpty)
+
+        beta.cancelResult = false
+        #expect(await send(.stop(id: id)) == Reply("delivering", done: 180))
+        beta.cancelResult = true
+        #expect(await send(.stop(id: id)) == Reply("stopped", done: 180))
+        #expect(await send(.stop(id: id)) == Reply("stopped", done: 180))
+        #expect(beta.calls == ["cancel", "cancel"])
+        #expect(await progress(nil) == nil)
+    }
+
+    @Test("Stop does nothing before the pump has accepted the dose") func stopBeforeAcceptedDoesNotCancel() async throws {
+        let id = try offer()
+        beta.duringSaveCarbs = { #expect(await self.send(.stop(id: id)) == Reply("working")) }
+        #expect(await give(id) == Reply("delivering"))
+        #expect(!beta.calls.contains("cancel"))
+    }
+
+    @Test("The dose may end by itself while it is being stopped") func endsWhileStopping() async throws {
+        let full = try await startDose()
+        beta.duringCancel = { #expect(await self.progress(1) == Reply("delivered", done: 420)) }
+        #expect(await send(.stop(id: full)) == Reply("delivered", done: 420))
+
+        // Stopping is what ends the progress here, so it isn't "ended early".
+        let stopped = try await startDose()
+        _ = await progress(0.43)
+        beta.duringCancel = { _ = await self.progress(nil) }
+        #expect(await send(.stop(id: stopped)) == Reply("stopped", done: 180))
+
+        let ended = try await startDose()
+        _ = await progress(0.43)
+        beta.cancelResult = false
+        #expect(await send(.stop(id: ended)) == Reply("endedEarly", done: 180))
+    }
+
+    /// Beta clears its progress after a cancel that failed too, while the pump carries on.
+    @Test("After a failed stop, progress going quiet is unknown") func quietAfterFailedStopIsUnknown() async throws {
+        let id = try await startDose()
+        _ = await progress(0.43)
+        beta.cancelResult = false
+        #expect(await send(.stop(id: id)) == Reply("delivering", done: 180))
+        #expect(await progress(nil) == Reply("unknown", done: 180))
+    }
+
+    @Test("Pressing stop twice cancels once") func secondStopWaits() async throws {
+        let id = try await startDose()
+        beta.duringCancel = { #expect(await self.send(.stop(id: id)) == Reply("delivering")) }
+        #expect(await send(.stop(id: id)) == Reply("stopped"))
+        #expect(beta.calls == ["cancel"])
+    }
+
+    // MARK: Offers
+
+    @Test("An offer carries the suggestion, rounded down to the pump's step") func offersTheSuggestion() async throws {
+        for (suggestion, centiunits) in [("4.2", 420), ("4.249", 420), ("4.19999999999999", 420), ("-1", 0), ("12", 1200)] {
+            beta.suggestion = Decimal(string: suggestion)!
+            let reply = await message(.offer(grams: 45))
+            #expect(reply?["t"] as? String == "offer")
+            #expect(reply?["cu"] as? Int == centiunits, "\(suggestion)")
+            #expect(reply?["g"] as? Int == 45)
+        }
+        let reply = await message(.offer(grams: 45))
+        let id = try #require(reply?["id"] as? String)
+        #expect(await give(id) == Reply("delivering"), "The offer can be used")
+    }
+
+    @Test("No offer while a dose is under way") func noOfferWhileBusy() async throws {
+        beta.duringSaveCarbs = { #expect(await self.send(.offer(grams: 45)) == .no("pumpBusy")) }
+        let id = try offer()
+        #expect(await give(id) == Reply("delivering"))
+        #expect(await send(.offer(grams: 45)) == .no("pumpBusy"))
+        #expect(!beta.calls.contains("suggest"))
+        _ = await progress(1)
+        #expect(await send(.offer(grams: 45)).state == "offer")
+
+        beta.status.pumpBusy = true
+        #expect(await send(.offer(grams: 45)) == .no("pumpBusy"))
+    }
+
+    @Test("No offer without what is needed to work it out") func noOfferWithoutData() async throws {
+        let good = beta.status
+        let cases: [(String, (inout WatchBolusStatus) -> Void)] = [
+            ("oldGlucose", { $0.glucoseDate = self.beta.start.addingTimeInterval(-601) }),
+            ("noData", { $0.iob = nil }),
+            ("noData", { $0.glucose = nil }),
+            ("off", { $0.allowed = false }),
+            ("maxCarbs", { $0.maxCarbs = 44 })
+        ]
+        for (why, breakIt) in cases {
+            beta.status = good
+            breakIt(&beta.status)
+            #expect(await send(.offer(grams: 45)) == .no(why))
+        }
+        #expect(beta.calls.isEmpty)
+    }
+
+    @Test("No offer if glucose grew old while the dose was being worked out") func offerRechecksGlucose() async throws {
+        beta.duringSuggest = { self.beta.now += 600 }
+        #expect(await send(.offer(grams: 45)) == .no("oldGlucose"))
+    }
+
+    @Test("A dose given while an offer is worked out spoils that offer") func giveDuringOffer() async throws {
+        let id = try offer()
+        beta.duringSuggest = {
+            #expect(await self.give(id) == Reply("delivering"))
+            #expect(await self.progress(1) == Reply("delivered", done: 420))
+        }
+        // Already finished, but the suggestion didn't know about it.
+        #expect(await send(.offer(grams: 45)) == .no("pumpBusy"))
+    }
+
+    @Test("Two different offers never both reach the pump") func twoOffersOneDose() async throws {
+        let first = try offer()
+        beta.duringSaveCarbs = {
+            self.beta.duringSaveCarbs = {}
+            // Straight into the ledger, past the service's own refusal to offer.
+            let second = try! self.offer(grams: 30, centiunits: 300)
+            #expect(await self.give(second, grams: 30, centiunits: 300) == Reply("refused", why: "pumpBusy"))
+        }
+        #expect(await give(first) == Reply("delivering"))
+        let third = try offer(grams: 20, centiunits: 200)
+        #expect(await give(third, grams: 20, centiunits: 200) == Reply("refused", why: "pumpBusy"))
+        #expect(beta.calls == ["check", "saveCarbs", "enact"])
+        #expect(await progress(1) == Reply("delivered", done: 420), "The first dose is still followed")
+    }
+
+    // MARK: Outcome and status
+
+    @Test("Saying 'nothing given' about an unused offer makes it true") func outcomeClosesUnusedOffer() async throws {
+        for ask in [WatchBolus.Request.outcome(id:), WatchBolus.Request.stop(id:)] {
+            let id = try offer()
+            #expect(await send(ask(id)) == Reply("refused", why: "expired"))
+            #expect(await give(id) == Reply("refused", why: "expired"))
+        }
+        #expect(await send(.outcome(id: "nope")) == Reply("notFound", done: nil))
+        #expect(beta.calls.isEmpty)
+    }
+
+    @Test("Status shows Beta's figures and echoes the number") func statusReply() async throws {
+        let reply = try #require(await message(.status(n: 7)))
+        #expect(NSDictionary(dictionary: reply) == NSDictionary(dictionary: [
+            "t": "status", "n": 7, "bg": 140, "trend": "Flat", "age": 90, "mmol": 1, "iob": 125,
+            "step": 5, "maxcu": 1000, "maxg": 250, "ok": 1
+        ]))
+        _ = try await startDose()
+        #expect(await message(.status(n: 8))?["why"] as? String == "pumpBusy")
+    }
+
+    @Test("Status says why dosing isn't possible") func statusSaysWhy() async throws {
+        beta.status.glucoseDate = beta.start.addingTimeInterval(61)
+        var reply = await message(.status(n: nil))
+        #expect(reply?["ok"] as? Int == 0)
+        #expect(reply?["why"] as? String == "oldGlucose")
+        #expect(reply?["age"] == nil, "A reading from the future must not look brand new")
+
+        beta.status.glucoseDate = beta.start.addingTimeInterval(30)
+        reply = await message(.status(n: nil))
+        #expect(reply?["age"] as? Int == 0)
+        #expect(reply?["ok"] as? Int == 1)
+    }
+}

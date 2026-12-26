@@ -23,6 +23,7 @@ files=(
     Shortcuts/CarbWidget/CarbWidgetLogger.swift
     Services/WatchBolus/WatchBolusMessage.swift
     Services/WatchBolus/WatchBolusLedger.swift
+    Services/WatchBolus/WatchBolusService.swift
 )
 for name in $(names algorithmModels); do files+=("Models/$name.swift"); done
 for name in $(names algorithmHelpers); do files+=("Helpers/$name.swift"); done
