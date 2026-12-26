@@ -79,6 +79,15 @@ final class BaseGarminManager: NSObject, GarminManager, Injectable {
     /// watch-state broadcasts never reach it.
     private var bolusApps: [IQApp] = []
 
+    /// Answers the Beta Bolus app. Built on first use, which must be after the app is ready, and only on the main thread.
+    private lazy var watchBolus = WatchBolusConnection(resolver: TrioApp.resolver) { [weak self] reply in
+        DispatchQueue.main.async { self?.sendDoseProgress(reply) }
+    }
+
+    /// The Beta Bolus app that last asked for a dose, which is told how that dose goes. Main thread only.
+    private var dosingApp: IQApp?
+    private var doseReplyLimit = WatchBolusReplyLimit()
+
     /// A set of Combine cancellables for managing the lifecycle of various subscriptions.
     private var cancellables = Set<AnyCancellable>()
 
@@ -986,7 +995,16 @@ final class BaseGarminManager: NSObject, GarminManager, Injectable {
     ///   - app: The `IQApp` instance representing the watchface or data field.
     ///   - appName: The display name of the app for logging.
     ///   - isRetry: Whether this is a retry attempt (to prevent infinite retries).
-    private func sendMessage(_ msg: Any, to app: IQApp, appName: String, isRetry: Bool = false) {
+    ///   - mayRetry: `false` for a message that would be out of date by the time of a retry.
+    ///   - whenDone: Called once the message has been sent, or has failed for good.
+    private func sendMessage(
+        _ msg: Any,
+        to app: IQApp,
+        appName: String,
+        isRetry: Bool = false,
+        mayRetry: Bool = true,
+        whenDone: (() -> Void)? = nil
+    ) {
         connectIQ?.sendMessage(
             msg,
             to: app,
@@ -995,15 +1013,20 @@ final class BaseGarminManager: NSObject, GarminManager, Injectable {
                 switch result {
                 case .success:
                     debug(.watchManager, "Garmin: Successfully sent to \(appName)")
+                    whenDone?()
                 default:
                     if isRetry {
                         debug(.watchManager, "Garmin: FAILED to send to \(appName) (retry also failed)")
+                        whenDone?()
+                    } else if !mayRetry {
+                        debug(.watchManager, "Garmin: FAILED to send to \(appName) - not retrying")
+                        whenDone?()
                     } else {
                         debug(.watchManager, "Garmin: FAILED to send to \(appName) - will retry in 2s")
                         // Retry after delay - SDK may need time after re-registration
                         DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
                             self?.debugGarmin("Garmin: Retrying send to \(appName)")
-                            self?.sendMessage(msg, to: app, appName: appName, isRetry: true)
+                            self?.sendMessage(msg, to: app, appName: appName, isRetry: true, whenDone: whenDone)
                         }
                     }
                 }
@@ -1013,64 +1036,49 @@ final class BaseGarminManager: NSObject, GarminManager, Injectable {
 
     // MARK: - Bolus App
 
-    /// Answers a message from the Beta Bolus watch app. Only `status` is supported; it is read-only.
+    /// Answers a message from the Beta Bolus watch app. `WatchBolusService` decides whether it gives insulin.
     /// `readyDevices` is not checked, because a message coming in shows the link is up.
     private func receivedBolusAppMessage(_ message: Any, from app: IQApp) {
-        guard let request = message as? [String: Any], let type = request["t"] as? String else {
+        guard let request = WatchBolus.Request(message) else {
             debug(.watchManager, "Garmin: Ignoring unreadable message from bolus app")
             return
         }
-        guard type == "status" else {
-            debug(.watchManager, "Garmin: Ignoring '\(type)' message from bolus app")
-            return
-        }
 
-        debugGarmin("Garmin: Bolus app asked for status")
+        debugGarmin("Garmin: Received message from bolus app")
         Task { @MainActor in
-            var status = await self.bolusAppStatus()
-            // The watch numbers each ask and only trusts the reply that carries its number.
-            if let number = request["n"] as? Int {
-                status["n"] = number
+            let background = BackgroundTime("Watch bolus request")
+            if case .give = request { self.dosingApp = app }
+
+            do {
+                try await AppReadiness.waitUntilReady()
+            } catch {
+                debug(.watchManager, "Garmin: Not answering bolus app, because the app isn't ready")
+                background.end()
+                return
             }
-            self.sendMessage(status, to: app, appName: "bolus app")
+
+            // The main queue keeps answers and progress in the order the service gave them.
+            await self.watchBolus.handle(request) { reply in
+                DispatchQueue.main.async {
+                    self.sendMessage(reply, to: app, appName: "bolus app", whenDone: { background.end() })
+                }
+            }
         }
     }
 
-    /// Builds the `status` answer, holding only Int and String values.
-    /// A value we don't have is left out, never replaced with a default.
-    /// - Returns: `bg` in mg/dL, `trend`, `age` in seconds, `iob` in hundredths of a unit,
-    ///   and `mmol` as 1 or 0 for the display units.
-    private func bolusAppStatus() async -> [String: Any] {
-        var status: [String: Any] = ["t": "status", "mmol": units == .mmolL ? 1 : 0]
+    /// Tells the watch how its dose is going. Call on the main thread.
+    private func sendDoseProgress(_ reply: [String: Any]) {
+        guard let app = dosingApp, doseReplyLimit.allows(reply, at: Date()) else { return }
 
-        if let iob = iobService.currentIOB {
-            let hundredths = Trio.rounded(iob * 100, scale: 0, roundingMode: .plain)
-            status["iob"] = NSDecimalNumber(decimal: hundredths).intValue
+        // A late copy of "delivering" could arrive after the news that the dose is over, so it is never sent again.
+        guard !WatchBolusReplyLimit.isDelivering(reply) else {
+            sendMessage(reply, to: app, appName: "bolus app", mayRetry: false)
+            return
         }
-
-        do {
-            guard let newestID = try await fetchGlucose(limit: 1).first else { return status }
-
-            let context = CoreDataStack.shared.newTaskContext()
-            context.name = "bolusAppStatus"
-            let reading = try await context.perform { () -> (bg: Int, date: Date?, trend: String?)? in
-                guard let glucose = try context.existingObject(with: newestID) as? GlucoseStored else { return nil }
-                return (Int(glucose.glucose), glucose.date, glucose.direction)
-            }
-
-            // Without its date the watch couldn't tell how old the glucose is, so send neither.
-            if let reading, let date = reading.date {
-                status["bg"] = reading.bg
-                status["age"] = Int(Date().timeIntervalSince(date))
-                if let trend = reading.trend {
-                    status["trend"] = trend
-                }
-            }
-        } catch {
-            debug(.watchManager, "Garmin: Error reading glucose for bolus app: \(error)")
+        Task { @MainActor in
+            let background = BackgroundTime("Watch bolus outcome")
+            self.sendMessage(reply, to: app, appName: "bolus app", whenDone: { background.end() })
         }
-
-        return status
     }
 }
 

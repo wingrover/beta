@@ -38,7 +38,7 @@ Whole numbers only: `cu` is hundredths of a unit (4.2 U = 420), `g` grams, `bg` 
 `n` numbers a status ask and Beta echoes it, so a queued old reply is never shown as current.
 
 `s`: `working`, `delivering`, `delivered`, `stopped`, `endedEarly`, `carbsOnly`, `refused`, `carbsNotBolus`, `unknown`, `notFound`.
-`why`: `off`, `oldGlucose`, `noData`, `maxCarbs`, `maxBolus`, `maxIOB`, `recentBolus`, `pumpBusy`, `expired`, `used`, `saveFailed`, `badRequest`.
+`why`: `off`, `oldGlucose`, `noLoop`, `noData`, `maxCarbs`, `maxBolus`, `maxIOB`, `recentBolus`, `pumpBusy`, `unconfirmed`, `expired`, `used`, `saveFailed`, `badRequest`.
 
 ## Files
 

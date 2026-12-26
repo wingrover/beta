@@ -24,6 +24,7 @@ files=(
     Services/WatchBolus/WatchBolusMessage.swift
     Services/WatchBolus/WatchBolusLedger.swift
     Services/WatchBolus/WatchBolusService.swift
+    Services/WatchBolus/WatchBolusHelpers.swift
     Services/BolusSafety/BolusOffer.swift
 )
 for name in $(names algorithmModels); do files+=("Models/$name.swift"); done

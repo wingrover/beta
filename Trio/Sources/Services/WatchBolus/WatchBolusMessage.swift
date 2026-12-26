@@ -21,12 +21,16 @@ enum WatchBolus {
     enum Reason: String, Codable {
         case off
         case oldGlucose
+        /// The loop hasn't run lately, so what Beta knows about insulin on board is old.
+        case noLoop
         case noData
         case maxCarbs
         case maxBolus
         case maxIOB
         case recentBolus
         case pumpBusy
+        /// The pump did not confirm its last command, so a bolus may have been given that Beta doesn't know of.
+        case unconfirmed
         case expired
         case used
         case saveFailed
