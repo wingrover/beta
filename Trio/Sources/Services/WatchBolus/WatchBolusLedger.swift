@@ -85,7 +85,14 @@ final class WatchBolusLedger: @unchecked Sendable {
     }
 
     /// Records progress or an outcome. Ignored if it would undo what is already known; see `canMove`.
-    func finish(id: String, phase: WatchBolus.Phase, done: Int, reason: WatchBolus.Reason?) {
+    /// Give `answeredAt` with the first record after the pump answered. It is kept from then on.
+    func finish(
+        id: String,
+        phase: WatchBolus.Phase,
+        done: Int,
+        reason: WatchBolus.Reason?,
+        answeredAt: Date? = nil
+    ) {
         lock.lock()
         defer { lock.unlock() }
         guard var entries = load(), let index = entries.firstIndex(where: { $0.id == id }) else { return }
@@ -94,6 +101,7 @@ final class WatchBolusLedger: @unchecked Sendable {
         entries[index].phase = phase
         entries[index].doneCentiunits = done
         entries[index].reason = reason
+        if let answeredAt { entries[index].answeredAt = answeredAt }
         // Kept even if the write fails, because it is what happened. The file then still says "working",
         // which a restart reads as unknown.
         loadedEntries = entries

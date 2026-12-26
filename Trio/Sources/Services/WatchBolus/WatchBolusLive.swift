@@ -10,28 +10,41 @@ import UIKit
 /// Make only one, because its ledger must be the only one, and only once Core Data is ready.
 final class WatchBolusConnection {
     private let service: WatchBolusService
-    private let apsManager: APSManager
     private let progressQueue = WatchBolusProgressQueue()
     private let sendProgress: ([String: Any]) -> Void
-    private var progressSubscription: AnyCancellable?
+    private var subscriptions = Set<AnyCancellable>()
 
     /// `sendProgress` gets what becomes of a dose after its `give` was answered. It is called on any thread.
     init(resolver: Resolver, sendProgress: @escaping ([String: Any]) -> Void) {
-        let apsManager = resolver.resolve(APSManager.self)!
         let queue = progressQueue
+        let uncertainty = WatchBolusUncertainty()
         let service = WatchBolusService(
             ledger: WatchBolusConnection.makeLedger(),
-            actions: .live(resolver: resolver, waitForProgress: { await queue.waitUntilHandled() }),
+            actions: .live(
+                resolver: resolver,
+                waitForProgress: { await queue.waitUntilHandled() },
+                uncertainty: uncertainty
+            ),
             now: { Date() }
         )
-        self.apsManager = apsManager
         self.service = service
         self.sendProgress = sendProgress
 
         queue.start { fraction in await service.progress(fraction, reply: sendProgress) }
         // No `receive(on:)`: each value joins the queue before `send` returns. So the 0 that APSManager sends just before
         // it says a bolus was accepted is already waiting when it does. The first value is only the last one from before.
-        progressSubscription = apsManager.bolusProgress.dropFirst().sink { queue.add($0) }
+        resolver.resolve(APSManager.self)!.bolusProgress.dropFirst()
+            .sink { queue.add($0) }
+            .store(in: &subscriptions)
+
+        // Dana and Medtrum pumps say this when the connection drops during a bolus, just before they report the whole
+        // dose as given. No `receive(on:)` here either, so it is noted before that report can be read.
+        resolver.resolve(DeviceDataManager.self)!.errorSubject
+            .sink { error in
+                guard case .uncertainDelivery? = error as? PumpManagerError else { return }
+                uncertainty.note(at: Date())
+            }
+            .store(in: &subscriptions)
     }
 
     /// Answers one request. After a `give`, returns once its dose is over.
@@ -44,8 +57,7 @@ final class WatchBolusConnection {
     /// Returns at once if the pump didn't accept it.
     private func follow(_ id: String) async {
         let background = await BackgroundTime("Watch bolus dose")
-        let pumpIsBolusing = { [apsManager] in apsManager.pumpManager?.status.pumpStatus.bolusing ?? false }
-        while await service.checkOnDose(id: id, pumpIsBolusing: pumpIsBolusing, reply: sendProgress) {
+        while await service.checkOnDose(id: id, reply: sendProgress) {
             try? await Task.sleep(for: .seconds(5))
         }
         background.end()
@@ -65,7 +77,11 @@ final class WatchBolusConnection {
 
 extension WatchBolusActions {
     /// `waitForProgress` returns once the service has handled all the pump progress sent so far.
-    static func live(resolver: Resolver, waitForProgress: @escaping () async -> Void) -> WatchBolusActions {
+    static func live(
+        resolver: Resolver,
+        waitForProgress: @escaping () async -> Void,
+        uncertainty: WatchBolusUncertainty
+    ) -> WatchBolusActions {
         let settingsManager = resolver.resolve(SettingsManager.self)!
         let apsManager = resolver.resolve(APSManager.self)!
         let iobService = resolver.resolve(IOBService.self)!
@@ -80,6 +96,7 @@ extension WatchBolusActions {
                 let maxBolus = settingsManager.pumpSettings.maxBolus
                 let pump = apsManager.pumpManager
                 let pumpStatus = pump?.status.pumpStatus
+                let volumes = pump?.supportedBolusVolumes ?? []
                 return WatchBolusStatus(
                     glucose: reading?.glucose,
                     glucoseDate: reading?.date,
@@ -87,8 +104,8 @@ extension WatchBolusActions {
                     mmol: settings.units == .mmolL,
                     iob: iobService.currentIOB,
                     loopDate: loopDate,
-                    step: WatchBolus.step(volumes: pump?.supportedBolusVolumes ?? [], maxBolus: maxBolus),
-                    maxBolus: maxBolus,
+                    step: WatchBolus.step(volumes: volumes, maxBolus: maxBolus),
+                    maxBolus: WatchBolus.largestDose(volumes: volumes, maxBolus: maxBolus),
                     maxCarbs: settings.maxCarbs,
                     allowed: settings.bolusShortcut == .limitWithSafetyChecks,
                     pumpBusy: pumpStatus.map { $0.bolusing || $0.suspended } ?? true
@@ -126,12 +143,16 @@ extension WatchBolusActions {
                 guard let status = apsManager.pumpManager?.status,
                       !status.pumpStatus.bolusing, !status.deliveryIsUncertain else { return nil }
                 do {
-                    return WatchBolus.given(for: entry, in: try await boluses(around: entry))
+                    let history = try await boluses(around: entry)
+                    // Looked at last, because the pump says it is unsure before it reports the dose.
+                    return uncertainty.covers(entry) ? nil : WatchBolus.given(for: entry, in: history)
                 } catch {
                     debug(.watchManager, "\(DebuggingIdentifiers.failed) Watch bolus: could not read pump history: \(error)")
                     return nil
                 }
-            }
+            },
+            // No pump counts as not bolusing. Otherwise removing a pod could leave a dose unsettled for good.
+            pumpIsBolusing: { apsManager.pumpManager?.status.pumpStatus.bolusing ?? false }
         )
     }
 

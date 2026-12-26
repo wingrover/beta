@@ -1005,7 +1005,11 @@ final class BaseGarminManager: NSObject, GarminManager, Injectable {
         mayRetry: Bool = true,
         whenDone: (() -> Void)? = nil
     ) {
-        connectIQ?.sendMessage(
+        guard let connectIQ else {
+            whenDone?()
+            return
+        }
+        connectIQ.sendMessage(
             msg,
             to: app,
             progress: { _, _ in },

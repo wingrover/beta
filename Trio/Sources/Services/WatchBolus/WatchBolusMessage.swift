@@ -64,6 +64,8 @@ enum WatchBolus {
         var doneCentiunits: Int
         var phase: Phase
         var reason: Reason?
+        /// When the pump answered. Missing if it hasn't, or in a file from before this was kept.
+        var answeredAt: Date?
     }
 
     /// The answer to "may I give this dose?" Only `claimed` means yes.

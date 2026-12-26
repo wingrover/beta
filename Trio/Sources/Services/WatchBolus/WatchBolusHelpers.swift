@@ -5,23 +5,30 @@ import Foundation
 // MARK: - The pump's step
 
 extension WatchBolus {
-    /// The smallest step, in units, that lands on a volume the pump can give for every dose up to max bolus.
-    /// Some pumps use bigger steps for bigger doses. 0 if there is no such step, or the pump can't give as much as max
-    /// bolus, and then every dose is refused.
+    /// Max bolus, or the pump's largest bolus if that is smaller. Max bolus alone if the pump's volumes aren't known.
+    static func largestDose(volumes: [Double], maxBolus: Decimal) -> Decimal {
+        guard let pumpLimit = volumes.filter(isPossible).max() else { return maxBolus }
+        return min(maxBolus, BolusOffer.cleaned(Decimal(pumpLimit)))
+    }
+
+    /// The smallest step, in units, that lands on a volume the pump can give for every dose up to `largestDose`.
+    /// Some pumps use bigger steps for bigger doses. 0 if there is no such step, and then every dose is refused.
     static func step(volumes: [Double], maxBolus: Decimal) -> Decimal {
         // Only the volumes that are a whole number of hundredths, allowing for the error a `Double` carries.
-        let supported = Set(volumes.compactMap { volume -> Int? in
-            guard volume > 0, volume < 1000 else { return nil }
+        let supported = Set(volumes.filter(isPossible).compactMap { volume -> Int? in
             let hundredths = (volume * 100).rounded()
             return abs(volume * 100 - hundredths) < 0.000001 ? Int(hundredths) : nil
         })
-        let largest = NSDecimalNumber(decimal: (maxBolus * 100).rounded(scale: 0, roundingMode: .down)).intValue
-        guard let pumpLimit = supported.max(), pumpLimit >= largest else { return 0 }
+        let limit = largestDose(volumes: volumes, maxBolus: maxBolus)
+        let largest = NSDecimalNumber(decimal: (limit * 100).rounded(scale: 0, roundingMode: .down)).intValue
         let step = supported.sorted().first { step in
             step <= largest && stride(from: step, through: largest, by: step).allSatisfy(supported.contains)
         }
         return Decimal(step ?? 0) / 100
     }
+
+    /// Leaves out anything that isn't a real amount, such as infinity.
+    private static func isPossible(_ volume: Double) -> Bool { volume > 0 && volume < 1000 }
 }
 
 // MARK: - Translating Beta's answers
@@ -84,10 +91,14 @@ extension WatchBolus {
         var isMutable: Bool
     }
 
-    /// When the pump can have started a dose: after its offer (clocks differ a little), and within the offer's 60 s, the
-    /// service's 25 s and the time the pump takes to answer.
+    /// When the pump can have started a dose: from its offer until the pump answered, give or take 5 s because clocks
+    /// differ a little. A bolus after that is another one. If Beta restarted before there was an answer, 2 minutes
+    /// covers the offer's 60 s, the service's 25 s and a slow pump.
     static func historyWindow(for entry: Entry) -> ClosedRange<Date> {
-        entry.offeredAt.addingTimeInterval(-5) ... entry.offeredAt.addingTimeInterval(120)
+        let start = entry.offeredAt.addingTimeInterval(-5)
+        let end = entry.answeredAt?.addingTimeInterval(5) ?? entry.offeredAt.addingTimeInterval(120)
+        // The clock may have been set back in between, and a range that ends before it starts would crash.
+        return start ... max(start, end)
     }
 
     /// The hundredths of a unit delivered for this dose, or `nil` unless exactly one finished bolus can be it.
@@ -102,6 +113,19 @@ extension WatchBolus {
         // Rounded down, because the watch is told the least that was given.
         let hundredths = (BolusOffer.cleaned(amount) * 100).rounded(scale: 0, roundingMode: .down)
         return NSDecimalNumber(decimal: hundredths).intValue
+    }
+}
+
+/// Remembers when the pump last said it can't be sure what it delivered. Some pumps then report the whole dose as
+/// given, which is only an assumption, so their history can't be believed for any dose offered before that.
+final class WatchBolusUncertainty: @unchecked Sendable {
+    private let lock = NSLock()
+    private var lastUncertain: Date?
+
+    func note(at date: Date) { lock.withLock { lastUncertain = date } }
+
+    func covers(_ entry: WatchBolus.Entry) -> Bool {
+        lock.withLock { lastUncertain.map { $0 >= entry.offeredAt } ?? false }
     }
 }
 

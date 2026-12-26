@@ -39,6 +39,7 @@ struct WatchBolusActions {
     var cancel: () async -> Bool
     /// How much of this dose the pump's history says was delivered, in hundredths of a unit. `nil` if it can't tell.
     var finishedDose: (_ entry: WatchBolus.Entry) async -> Int?
+    var pumpIsBolusing: () -> Bool
 }
 
 /// Decides whether a request from the watch gives insulin, and in what order things happen.
@@ -56,20 +57,31 @@ actor WatchBolusService {
     private static let settlingIn: TimeInterval = 15
     /// How long the pump must have been idle before a dose that shows no progress counts as over.
     private static let idleTime: TimeInterval = 10
+    /// The pump says it is idle before Beta has stored what it delivered, so the history is asked for about 10 s.
+    private static let historyLooks = 6
+    private static let historyPause: TimeInterval = 2
 
     private let ledger: WatchBolusLedger
     private let actions: WatchBolusActions
     private let now: () -> Date
+    /// Waits this many seconds. Tests pass their own, so that they don't really wait.
+    private let pause: (TimeInterval) async -> Void
 
     /// The one dose under way, from using up its offer until its outcome is recorded.
     private var dose: Dose?
     /// Lets an offer notice that a dose was started while its suggestion was being worked out.
     private var dosesStarted = 0
 
-    init(ledger: WatchBolusLedger, actions: WatchBolusActions, now: @escaping () -> Date) {
+    init(
+        ledger: WatchBolusLedger,
+        actions: WatchBolusActions,
+        now: @escaping () -> Date,
+        pause: @escaping (TimeInterval) async -> Void = { try? await Task.sleep(for: .seconds($0)) }
+    ) {
         self.ledger = ledger
         self.actions = actions
         self.now = now
+        self.pause = pause
     }
 
     /// Answers every request exactly once.
@@ -212,16 +224,18 @@ actor WatchBolusService {
         dose?.stage = .sent
         // Asked once more by the pump code, at the last moment. It can't wait for this actor, so it gets its own copy.
         let mayStart = { [now] in Self.isInTime(since: startedAt, at: now()) }
-        switch await actions.enact(units, mayStart) {
+        let answer = await actions.enact(units, mayStart)
+        let answeredAt = now()
+        switch answer {
         case let .refused(reason): return endDose(notGiven, reason: reason)
-        case .unknown: return endDose(.unknown)
+        case .unknown: return endDose(.unknown, answeredAt: answeredAt)
         case .accepted: break
         }
 
         dose?.stage = .accepted
-        dose?.acceptedAt = now()
+        dose?.acceptedAt = answeredAt
         // Written before anything is awaited, so that the record says the pump has it.
-        ledger.finish(id: id, phase: .delivering, done: dose?.done ?? 0, reason: nil)
+        ledger.finish(id: id, phase: .delivering, done: dose?.done ?? 0, reason: nil, answeredAt: answeredAt)
         await settleIfOver()
         return currentState(id: id)
     }
@@ -248,6 +262,14 @@ actor WatchBolusService {
                 // If it has, ours is the one that ended.
                 guard current.stage == .sent else { return }
                 current.hasGoneQuiet = false
+            } else if current.stage == .accepted, fraction < current.fraction ?? 0 {
+                // A dose only ever moves forward, so this is another bolus. Ours is over, and is settled once the pump
+                // is idle.
+                current.isAnotherBolus = true
+            }
+            guard !current.isAnotherBolus else {
+                dose = current
+                return
             }
             current.fraction = fraction
             current.fractionDate = now()
@@ -256,7 +278,6 @@ actor WatchBolusService {
             // say nothing new.
             guard current.fraction != nil, !current.hasGoneQuiet else { return }
             current.hasGoneQuiet = true
-            current.wasRecentWhenQuiet = current.hasRecentProgress(at: now())
         }
         dose = current
 
@@ -270,7 +291,6 @@ actor WatchBolusService {
     /// after a `give`. Replies only if this look settles the dose. `false` once the dose is no longer under way.
     func checkOnDose(
         id: String,
-        pumpIsBolusing: () -> Bool,
         reply: @escaping ([String: Any]) -> Void
     ) async -> Bool {
         guard var current = dose, current.id == id, current.stage == .accepted else { return false }
@@ -282,7 +302,7 @@ actor WatchBolusService {
         if current.acceptedAt > date { current.acceptedAt = date }
         if let idleSince = current.idleSince, idleSince > date { current.idleSince = nil }
 
-        if pumpIsBolusing() {
+        if actions.pumpIsBolusing() {
             current.idleSince = nil
         } else if current.idleSince == nil, date.timeIntervalSince(current.acceptedAt) >= Self.settlingIn {
             current.idleSince = date
@@ -296,30 +316,47 @@ actor WatchBolusService {
 
     /// Records the outcome of an accepted dose once its progress shows that it is over.
     private func settleIfOver() async {
-        guard let dose else { return }
-        if dose.isComplete {
+        guard let current = dose else { return }
+        if current.isComplete {
             endDose(.delivered)
-        } else if dose.hasGoneQuiet, !dose.isStopping, !dose.isSettling {
+        } else if current.hasGoneQuiet, !current.isStopping, !current.isSettling {
+            guard !actions.pumpIsBolusing() else {
+                // Beta only stopped following it, as it does after a failed stop. It can still be stopped, its progress
+                // may go on, and `checkOnDose` sees when it is over.
+                dose?.hasGoneQuiet = false
+                return
+            }
             await settle()
         }
     }
 
-    /// Records the outcome of a dose that is over without having been seen to finish. The pump's history is asked first,
-    /// because progress stops whenever iOS suspends Beta. `false` if the dose was settled some other way meanwhile.
+    /// Records the outcome of a dose that is over without having been seen to finish. Only the pump's history can say
+    /// how much went in: progress stops whenever iOS suspends Beta, and some pumps only estimate it.
+    /// `false` if the dose was settled some other way meanwhile.
     @discardableResult private func settle() async -> Bool {
         guard let id = dose?.id else { return false }
         dose?.isSettling = true
-        let given = await givenByHistory(id: id)
-
-        // Read again: while waiting, the last progress may have arrived, or the dose may have been seen to finish.
+        let given = await waitForHistory(id: id)
+        // It may have been seen to finish while waiting, and another may even have started.
         guard let latest = dose, latest.id == id else { return false }
         if let given {
             endDose(given >= latest.centiunits ? .delivered : .endedEarly, given: given)
         } else {
-            // After a failed stop Beta stops following the pump, which may well carry on.
-            endDose(latest.wasRecentWhenQuiet && !latest.stopFailed ? .endedEarly : .unknown)
+            endDose(.unknown)
         }
         return true
+    }
+
+    /// Asks the pump's history about the dose under way until it answers, for about 10 seconds. Gives up early if the
+    /// dose is settled some other way.
+    private func waitForHistory(id: String) async -> Int? {
+        for look in 1 ... Self.historyLooks {
+            if let given = await givenByHistory(id: id) { return given }
+            guard look < Self.historyLooks, dose?.id == id else { return nil }
+            await pause(Self.historyPause)
+            guard dose?.id == id else { return nil }
+        }
+        return nil
     }
 
     /// `nil` if the history can't tell. That includes an amount of 0, which must never be read as "not given".
@@ -341,15 +378,14 @@ actor WatchBolusService {
         guard let stopped = dose, stopped.id == id else { return currentState(id: id) }
         guard didStop else {
             dose?.isStopping = false
-            // First, because progress may already have gone quiet as a result of the failed stop.
-            dose?.stopFailed = true
+            // Its progress may have gone quiet meanwhile.
             await settleIfOver()
             return currentState(id: id)
         }
 
         // Judged now, because asking the history takes time. `isStopping` stays set until the stop is recorded.
         let wasRecent = stopped.hasRecentProgress(at: now())
-        let given = await givenByHistory(id: id)
+        let given = await waitForHistory(id: id)
         guard let latest = dose, latest.id == id else { return currentState(id: id) }
         if let given {
             return endDose(given >= latest.centiunits ? .delivered : .stopped, given: given)
@@ -362,12 +398,13 @@ actor WatchBolusService {
     @discardableResult private func endDose(
         _ phase: WatchBolus.Phase,
         reason: WatchBolus.Reason? = nil,
-        given: Int? = nil
+        given: Int? = nil,
+        answeredAt: Date? = nil
     ) -> [String: Any] {
         guard let ended = dose else { return [:] }
         // Progress seen before the pump answered may be another bolus's, so it counts only once ours is accepted.
         let done = given ?? (ended.stage == .accepted ? ended.done : 0)
-        ledger.finish(id: ended.id, phase: phase, done: done, reason: reason)
+        ledger.finish(id: ended.id, phase: phase, done: done, reason: reason, answeredAt: answeredAt)
         dose = nil
         return currentState(id: ended.id)
     }
@@ -415,9 +452,9 @@ private struct Dose {
     var fractionDate: Date?
     /// Progress was seen, and then the pump stopped reporting it.
     var hasGoneQuiet = false
-    var wasRecentWhenQuiet = false
+    /// The progress coming in belongs to a bolus after ours.
+    var isAnotherBolus = false
     var isStopping = false
-    var stopFailed = false
     /// It is over, and the pump's history is being asked how it ended.
     var isSettling = false
     var acceptedAt = Date.distantPast
@@ -430,7 +467,7 @@ private struct Dose {
     /// Whether the latest progress is new enough to say how much went in. If it is old, never got past 0, or the clock
     /// was set back, far more may have been given than it shows.
     func hasRecentProgress(at date: Date) -> Bool {
-        guard let fraction, let fractionDate, fraction > 0 else { return false }
+        guard !isAnotherBolus, let fraction, let fractionDate, fraction > 0 else { return false }
         let age = date.timeIntervalSince(fractionDate)
         return age >= 0 && age <= 10
     }

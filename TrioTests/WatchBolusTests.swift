@@ -494,6 +494,23 @@ import Testing
         }
     }
 
+    @Test("When the pump answered is kept, and files from before that still work") func remembersTheAnswer() throws {
+        let ledger = openLedger()
+        let id = try #require(ledger.offer(grams: 45, centiunits: 420)).id
+        _ = ledger.claim(id: id, grams: 45, centiunits: 420)
+        let answeredAt = now.addingTimeInterval(5)
+        ledger.finish(id: id, phase: .delivering, done: 0, reason: nil, answeredAt: answeredAt)
+        ledger.finish(id: id, phase: .unknown, done: 0, reason: nil)
+        #expect(ledger.entry(id)?.answeredAt == answeredAt, "Not lost when the outcome is recorded")
+        #expect(openLedger().entry(id)?.answeredAt == answeredAt)
+
+        let old = #"[{"id":"old","grams":45,"offeredAt":0,"centiunits":420,"doneCentiunits":0,"phase":"unknown"}]"#
+        try Data(old.utf8).write(to: file)
+        let entry = try #require(openLedger().entry("old"))
+        #expect(entry.phase == .unknown)
+        #expect(entry.answeredAt == nil)
+    }
+
     @Test("Entries are kept for 24 hours") func keepsADay() throws {
         let ledger = openLedger()
         let offer = try #require(ledger.offer(grams: 45, centiunits: 420))
@@ -520,6 +537,7 @@ private final class FakeBeta: @unchecked Sendable {
     var cancelResult = true
     /// What the pump's history says the dose delivered.
     var historyAnswer: Int?
+    var pumpIsBolusing = false
 
     var duringSuggest: () async -> Void = {}
     var duringCheck: () async -> Void = {}
@@ -529,6 +547,7 @@ private final class FakeBeta: @unchecked Sendable {
     var duringEnact: () async -> Void = {}
     var duringCancel: () async -> Void = {}
     var duringHistory: () async -> Void = {}
+    var duringPause: () async -> Void = {}
 
     private let lock = NSLock()
     private var recordedCalls: [String] = []
@@ -585,8 +604,15 @@ private final class FakeBeta: @unchecked Sendable {
                 self.lock.withLock { self.historyAsks.append(entry) }
                 await self.duringHistory()
                 return self.historyAnswer
-            }
+            },
+            pumpIsBolusing: { self.pumpIsBolusing }
         )
+    }
+
+    /// Stands in for really waiting.
+    func pause(_ seconds: TimeInterval) async {
+        now += seconds
+        await duringPause()
     }
 }
 
@@ -601,7 +627,7 @@ private final class FakeBeta: @unchecked Sendable {
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         let beta = self.beta
         ledger = WatchBolusLedger(file: folder.appendingPathComponent("ledger.json"), now: { beta.now })
-        service = WatchBolusService(ledger: ledger, actions: beta.actions, now: { beta.now })
+        service = WatchBolusService(ledger: ledger, actions: beta.actions, now: { beta.now }, pause: beta.pause)
     }
 
     deinit { try? FileManager.default.removeItem(at: folder) }
@@ -896,8 +922,14 @@ private final class FakeBeta: @unchecked Sendable {
         #expect(await progress(0.43) == Reply("delivering", done: 180))
         #expect(await send(.outcome(id: short)) == Reply("delivering", done: 180))
         #expect(ledger.entry(short)?.doneCentiunits == 0, "Progress isn't written to storage")
+        beta.historyAnswer = 180
         #expect(await progress(nil) == Reply("endedEarly", done: 180))
         #expect(ledger.entry(short)?.doneCentiunits == 180)
+
+        beta.historyAnswer = nil
+        _ = try await startDose()
+        _ = await progress(0.43)
+        #expect(await progress(nil) == Reply("unknown", done: 180), "Progress alone can't say it ended early")
     }
 
     @Test("A trace of rounding error still counts as complete") func nearlyOneIsComplete() async throws {
@@ -918,24 +950,6 @@ private final class FakeBeta: @unchecked Sendable {
         #expect(await progress(nil) == Reply("unknown"))
     }
 
-    @Test("Going quiet long after the last progress is unknown", arguments: [11, 300, -1]) func staleEndingIsUnknown(
-        delay: TimeInterval
-    ) async throws {
-        _ = try await startDose()
-        _ = await progress(0.43)
-        beta.now += delay
-        #expect(await progress(nil) == Reply("unknown", done: 180))
-    }
-
-    @Test("How recent progress is gets judged when it goes quiet, not when the pump answers") func quietIsJudgedAtOnce() async throws {
-        beta.duringEnact = {
-            _ = await self.progress(0.43)
-            _ = await self.progress(nil)
-            self.beta.now += 60
-        }
-        #expect(await give(try offer()) == Reply("endedEarly", done: 180))
-    }
-
     @Test("Progress with no dose of ours is ignored") func otherProgressIsIgnored() async throws {
         #expect(await progress(0.5) == nil)
         #expect(await progress(nil) == nil)
@@ -951,7 +965,7 @@ private final class FakeBeta: @unchecked Sendable {
     @Test("Progress that arrives before the pump's answer isn't lost") func earlyProgressIsKept() async throws {
         beta.duringEnact = { #expect(await self.progress(0.43) == nil) }
         #expect(await give(try offer()) == Reply("delivering", done: 180))
-        #expect(await progress(nil) == Reply("endedEarly", done: 180))
+        #expect(await progress(nil) == Reply("unknown", done: 180))
 
         beta.duringEnact = {
             _ = await self.progress(0.43)
@@ -964,7 +978,7 @@ private final class FakeBeta: @unchecked Sendable {
             _ = await self.progress(0.43)
             _ = await self.progress(nil)
         }
-        #expect(await give(try offer()) == Reply("endedEarly", done: 180))
+        #expect(await give(try offer()) == Reply("unknown", done: 180))
     }
 
     @Test("Another bolus finishing just before ours starts isn't taken for ours") func earlierBolusIsNotOurs() async throws {
@@ -1029,17 +1043,66 @@ private final class FakeBeta: @unchecked Sendable {
     }
 
     /// Beta clears its progress after a cancel that failed too, while the pump carries on.
-    @Test("After a failed stop, progress going quiet is unknown") func quietAfterFailedStopIsUnknown() async throws {
+    @Test("After a failed stop, the dose can be stopped again while the pump is bolusing", arguments: [false, true])
+    func failedStopCanBeRetried(quietComesFirst: Bool) async throws {
+        let id = try await startDose()
+        beta.pumpIsBolusing = true
+        _ = await progress(0.43)
+        beta.cancelResult = false
+        if quietComesFirst {
+            beta.duringCancel = { #expect(await self.progress(nil) == Reply("delivering", done: 180)) }
+        }
+        #expect(await send(.stop(id: id)) == Reply("delivering", done: 180))
+        beta.duringCancel = {}
+        if !quietComesFirst { #expect(await progress(nil) == Reply("delivering", done: 180)) }
+        #expect(beta.historyAsks.isEmpty)
+
+        beta.cancelResult = true
+        #expect(await send(.stop(id: id)) == Reply("stopped", done: 180))
+        #expect(beta.calls == ["cancel", "cancel"])
+    }
+
+    @Test("After a failed stop, an idle pump settles the dose") func failedStopThenIdle() async throws {
         let id = try await startDose()
         _ = await progress(0.43)
         beta.cancelResult = false
-        #expect(await send(.stop(id: id)) == Reply("delivering", done: 180))
+        beta.duringCancel = { _ = await self.progress(nil) }
+        #expect(await send(.stop(id: id)) == Reply("unknown", done: 180))
+    }
+
+    @Test("Going quiet while the pump is bolusing doesn't end the dose") func strayQuiet() async throws {
+        let id = try await startDose()
+        beta.pumpIsBolusing = true
+        _ = await progress(0.43)
+        #expect(await progress(nil) == Reply("delivering", done: 180))
+        #expect(await progress(0.5) == Reply("delivering", done: 210), "Its progress goes on")
+        #expect(await progress(nil) == Reply("delivering", done: 210))
+
+        // No more progress: only the pump itself can show that it is over.
+        beta.now += 15
+        #expect(await look(id) == (true, nil))
+        beta.pumpIsBolusing = false
+        #expect(await look(id) == (true, nil))
+        beta.now += 10
+        beta.historyAnswer = 420
+        #expect(await look(id) == (false, Reply("delivered", done: 420)))
+    }
+
+    @Test("Progress that falls back is another bolus's") func fallingProgressIsNotOurs() async throws {
+        let id = try await startDose()
+        beta.pumpIsBolusing = true
+        _ = await progress(0.43)
+        _ = await progress(nil)
+        #expect(await progress(0) == nil)
+        #expect(await progress(1) == nil, "A small bolus finishing must not count as ours")
+        #expect(await send(.outcome(id: id)) == Reply("delivering", done: 180))
+        beta.pumpIsBolusing = false
         #expect(await progress(nil) == Reply("unknown", done: 180))
 
-        // The same, but the quiet gets here before the failed cancel returns.
+        // Stopping that other bolus says nothing about how much of ours went in.
         let second = try await startDose()
         _ = await progress(0.43)
-        beta.duringCancel = { #expect(await self.progress(nil) == Reply("delivering", done: 180)) }
+        _ = await progress(0)
         #expect(await send(.stop(id: second)) == Reply("unknown", done: 180))
     }
 
@@ -1064,10 +1127,6 @@ private final class FakeBeta: @unchecked Sendable {
         beta.now += 10
         #expect(await send(.stop(id: stopped)) == Reply("stopped", done: 180))
 
-        _ = try await startDose()
-        _ = await progress(0.43)
-        beta.now += 10
-        #expect(await progress(nil) == Reply("endedEarly", done: 180))
     }
 
     @Test("Pressing stop twice cancels once") func secondStopWaits() async throws {
@@ -1105,11 +1164,66 @@ private final class FakeBeta: @unchecked Sendable {
         #expect(beta.historyAsks.isEmpty)
     }
 
-    @Test("Without an answer from the history, recent progress still counts") func noHistoryKeepsTodaysRules() async throws {
-        _ = try await startDose()
+    @Test("The history is asked again until it has the dose") func historyComesLate() async throws {
+        let id = try await startDose()
+        _ = await progress(0.97)
+        beta.duringHistory = { if self.beta.historyAsks.count == 3 { self.beta.historyAnswer = 420 } }
+        #expect(await progress(nil) == Reply("delivered", done: 420))
+        #expect(beta.historyAsks.count == 3)
+        #expect(ledger.entry(id)?.phase == .delivered)
+    }
+
+    @Test("If the history stays silent the dose is unknown, until a later ask") func historyComesTooLate() async throws {
+        let id = try await startDose()
+        _ = await progress(0.97)
+        let start = beta.now
+        #expect(await progress(nil) == Reply("unknown", done: 405))
+        #expect(beta.now.timeIntervalSince(start) == 10)
+        #expect(beta.historyAsks.count == 6)
+        beta.historyAnswer = 420
+        #expect(await send(.outcome(id: id)) == Reply("delivered", done: 420))
+    }
+
+    @Test("Between looks at the history, other requests are answered and nothing doubles") func requestsBetweenLooks() async throws {
+        let id = try await startDose()
         _ = await progress(0.43)
-        #expect(await progress(nil) == Reply("endedEarly", done: 180))
-        #expect(beta.historyAsks.count == 1)
+        beta.duringPause = {
+            #expect(await self.send(.outcome(id: id)) == Reply("delivering", done: 180))
+            #expect(await self.send(.stop(id: id)) == Reply("delivering", done: 180))
+            #expect(await self.send(.offer(grams: 45)) == .no("pumpBusy"))
+            #expect(await self.give(try! self.offer()) == Reply("refused", why: "pumpBusy"))
+            #expect(await self.progress(nil) == nil)
+            #expect(await self.look(id) == (true, nil))
+            if self.beta.historyAsks.count == 2 { self.beta.historyAnswer = 300 }
+        }
+        #expect(await progress(nil) == Reply("endedEarly", done: 300))
+        #expect(beta.historyAsks.count == 3)
+        #expect(beta.calls.isEmpty)
+    }
+
+    @Test("A stop waits for its amount too, unless the dose finishes first") func stopLooksAgain() async throws {
+        let id = try await startDose()
+        beta.duringPause = { self.beta.historyAnswer = 200 }
+        #expect(await send(.stop(id: id)) == Reply("stopped", done: 200))
+        #expect(beta.historyAsks.count == 2)
+
+        beta.historyAnswer = nil
+        beta.forgetCalls()
+        let second = try await startDose()
+        beta.duringPause = { _ = await self.progress(1) }
+        #expect(await send(.stop(id: second)) == Reply("delivered", done: 420))
+        #expect(beta.historyAsks.count == 3, "No more looks once it has ended")
+    }
+
+    @Test("The record says when the pump answered") func recordsTheAnswer() async throws {
+        for result in [WatchBolusEnact.accepted, .unknown] {
+            beta.enactResult = result
+            beta.duringEnact = { self.beta.now += 3 }
+            let id = try offer()
+            _ = await give(id)
+            #expect(ledger.entry(id)?.answeredAt == beta.now)
+            _ = await progress(1)
+        }
     }
 
     @Test("A stopped dose gets its amount from the history") func historySettlesAStop() async throws {
@@ -1212,9 +1326,11 @@ private final class FakeBeta: @unchecked Sendable {
     @Test("Going quiet while a stop is looked up is part of the stop") func quietDuringStopLookup() async throws {
         let id = try await startDose()
         _ = await progress(0.43)
-        beta.duringHistory = { #expect(await self.progress(nil) == Reply("delivering", done: 180)) }
+        beta.duringHistory = {
+            self.beta.duringHistory = {}
+            #expect(await self.progress(nil) == Reply("delivering", done: 180))
+        }
         #expect(await send(.stop(id: id)) == Reply("stopped", done: 180))
-        #expect(beta.historyAsks.count == 1)
     }
 
     @Test("An old lookup never touches the next dose") func lookupLeavesTheNextDoseAlone() async throws {
@@ -1261,9 +1377,9 @@ private final class FakeBeta: @unchecked Sendable {
     // MARK: Doses that show no more progress
 
     /// Asks the service to look at the pump. `reply` is what it told the watch, if anything.
-    private func look(_ id: String, bolusing: Bool = false) async -> (isUnderWay: Bool, reply: Reply?) {
+    private func look(_ id: String) async -> (isUnderWay: Bool, reply: Reply?) {
         nonisolated(unsafe) var replies: [Reply] = []
-        let isUnderWay = await service.checkOnDose(id: id, pumpIsBolusing: { bolusing }) { replies.append(Reply($0)) }
+        let isUnderWay = await service.checkOnDose(id: id) { replies.append(Reply($0)) }
         #expect(replies.count <= 1)
         return (isUnderWay, replies.first)
     }
@@ -1290,7 +1406,9 @@ private final class FakeBeta: @unchecked Sendable {
         beta.now += 15
         _ = await look(id)
         beta.now += 10
-        #expect(await look(id, bolusing: true) == (true, nil))
+        beta.pumpIsBolusing = true
+        #expect(await look(id) == (true, nil))
+        beta.pumpIsBolusing = false
         beta.now += 10
         #expect(await look(id) == (true, nil))
         beta.now += 10
@@ -1331,6 +1449,7 @@ private final class FakeBeta: @unchecked Sendable {
         _ = await look(id)
         beta.now += 10
         beta.duringHistory = {
+            self.beta.duringHistory = {}
             _ = await self.progress(0.43)
             if fraction == nil {
                 #expect(await self.progress(nil) == Reply("delivering", done: 180))
@@ -1340,9 +1459,8 @@ private final class FakeBeta: @unchecked Sendable {
             #expect(await self.look(id).reply == nil, "A second look doesn't settle it again")
         }
         // A dose that finished has already been reported, so the look says nothing more.
-        #expect(await look(id) == (false, fraction == nil ? Reply("endedEarly", done: 180) : nil))
-        #expect(beta.historyAsks.count == 1)
-        #expect(ledger.entry(id)?.phase == (fraction == nil ? .endedEarly : .delivered))
+        #expect(await look(id) == (false, fraction == nil ? Reply("unknown", done: 180) : nil))
+        #expect(ledger.entry(id)?.phase == (fraction == nil ? .unknown : .delivered))
     }
 
     // MARK: Offers
@@ -1517,10 +1635,17 @@ private final class FakeBeta: @unchecked Sendable {
         #expect(WatchBolus.step(volumes: [], maxBolus: 10) == 0)
         #expect(WatchBolus.step(volumes: twentieths, maxBolus: 0) == 0)
         #expect(WatchBolus.step(volumes: twentieths, maxBolus: -1) == 0)
-        #expect(WatchBolus.step(volumes: twentieths, maxBolus: 35) == 0, "The pump can't give the largest doses")
-        #expect(WatchBolus.step(volumes: [0.05], maxBolus: 10) == 0)
         #expect(WatchBolus.step(volumes: [.nan, .infinity, 1e300], maxBolus: 10) == 0)
         #expect(WatchBolus.step(volumes: volumes(1 ... 90, per: 3), maxBolus: 0.9) == 0, "Thirds don't fit hundredths")
+    }
+
+    @Test("Max bolus above the pump's largest bolus is cut to it") func pumpLimit() {
+        let twentieths = volumes(1 ... 600, per: 20)
+        #expect(WatchBolus.largestDose(volumes: twentieths, maxBolus: 35) == 30)
+        #expect(WatchBolus.step(volumes: twentieths, maxBolus: 35) == Decimal(string: "0.05"))
+        #expect(WatchBolus.largestDose(volumes: twentieths, maxBolus: 10) == 10)
+        #expect(WatchBolus.largestDose(volumes: [], maxBolus: 10) == 10, "No pump: the setting is all there is")
+        #expect(WatchBolus.largestDose(volumes: [.nan, .infinity], maxBolus: 10) == 10)
     }
 
     // MARK: Translating Beta's answers
@@ -1595,6 +1720,31 @@ private final class FakeBeta: @unchecked Sendable {
         for other in others { #expect(WatchBolus.given(for: entry, in: [other]) == nil, "\(other)") }
         #expect(WatchBolus.given(for: entry, in: others + [bolus()]) == 420)
         #expect(WatchBolus.given(for: entry, in: [bolus(), bolus(after: 60)]) == nil, "Two could be it")
+    }
+
+    @Test("Once the pump has answered, a later bolus can't be this dose") func windowEndsAtTheAnswer() {
+        var answered = entry
+        answered.answeredAt = offeredAt.addingTimeInterval(30)
+        #expect(WatchBolus.given(for: answered, in: [bolus(after: 28)]) == 420)
+        #expect(WatchBolus.given(for: answered, in: [bolus(after: 35)]) == 420)
+        #expect(WatchBolus.given(for: answered, in: [bolus(after: 36)]) == nil)
+        #expect(WatchBolus.given(for: answered, in: [bolus(after: 28), bolus(after: 60)]) == 420)
+        // The pump can also take longer than 2 minutes to answer.
+        answered.answeredAt = offeredAt.addingTimeInterval(300)
+        #expect(WatchBolus.given(for: answered, in: [bolus(after: 200)]) == 420)
+        // The clock was set back in between.
+        answered.answeredAt = offeredAt.addingTimeInterval(-3600)
+        #expect(WatchBolus.given(for: answered, in: [bolus(after: 28)]) == nil)
+    }
+
+    @Test("An unsure pump makes every dose offered before then unsure") func uncertainDelivery() {
+        let uncertainty = WatchBolusUncertainty()
+        #expect(!uncertainty.covers(entry))
+        uncertainty.note(at: offeredAt.addingTimeInterval(-1))
+        #expect(!uncertainty.covers(entry), "That was an earlier bolus")
+        uncertainty.note(at: offeredAt.addingTimeInterval(400))
+        #expect(uncertainty.covers(entry))
+        #expect(uncertainty.covers(entry), "From then on")
     }
 
     // MARK: Waiting for callbacks
@@ -1707,7 +1857,9 @@ private final class FakeBeta: @unchecked Sendable {
         }
 
         @Test("Stopping when the pump isn't bolusing answers no, though nothing is called back") func cancelAnswers() async {
-            let actions = WatchBolusActions.live(resolver: resolver, waitForProgress: {})
+            let actions = WatchBolusActions.live(
+                resolver: resolver, waitForProgress: {}, uncertainty: WatchBolusUncertainty()
+            )
             #expect(await actions.cancel() == false)
         }
     }
