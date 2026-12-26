@@ -52,13 +52,14 @@ class Screens extends WatchUi.View {
         switch (model.state) {
             case STATE_ASKING_STATUS:
                 text(138, 26, WHITE, "Asking Beta...");
-                hint("BACK: close");
+                closeHint();
                 break;
             case STATE_NO_PHONE:
                 text(84, 26, YELLOW, "No phone");
                 text(126, 21, WHITE, "Beta is out of range.");
                 text(154, 21, WHITE, "Nothing was sent.");
-                hint("BACK: close");
+                text(206, 18, WHITE, "START: try again");
+                closeHint();
                 break;
             case STATE_BLOCKED:
                 drawBlocked(asked);
@@ -92,7 +93,7 @@ class Screens extends WatchUi.View {
                 text(84, 26, WHITE, "Checking");
                 text(126, 21, WHITE, "Asking Beta what");
                 text(152, 21, WHITE, "happened to " + asked + ".");
-                hint("BACK: close");
+                closeHint();
                 break;
             case STATE_DELIVERING:
                 ring(DARK, 1, 1);
@@ -127,7 +128,7 @@ class Screens extends WatchUi.View {
                 }
                 text(174, 21, YELLOW, "Check your phone.");
                 text(206, 18, WHITE, "START: I've checked");
-                hint("BACK: close");
+                closeHint();
                 break;
             case STATE_ENDED:
                 drawEnded(asked);
@@ -150,7 +151,11 @@ class Screens extends WatchUi.View {
             text(126, 21, WHITE, reason[0]);
             text(152, 21, WHITE, reason[1]);
         }
-        hint(model.canChange ? "BACK: change it" : "BACK: close");
+        if (model.canChange) {
+            hint("BACK: change it");
+        } else {
+            closeHint();
+        }
     }
 
     private function drawDose() as Void {
@@ -298,7 +303,7 @@ class Screens extends WatchUi.View {
         }
         text(166, 20, YELLOW, "Check your phone");
         text(190, 20, YELLOW, "before dosing again.");
-        hint("BACK: close");
+        closeHint();
     }
 
     private function drawEnded(asked as String) as Void {
@@ -333,7 +338,7 @@ class Screens extends WatchUi.View {
                     text(174, 20, GREY, logged);
                 }
                 text(200, 19, GREY, "Check your phone.");
-                hint("BACK: close");
+                closeHint();
                 return;
             case "carbsNotBolus":
                 var pumpReason = Words.reason(model.why, asked, model.grams);
@@ -343,14 +348,14 @@ class Screens extends WatchUi.View {
                 text(150, 19, WHITE, pumpReason[0]);
                 text(172, 19, WHITE, pumpReason[1]);
                 text(202, 19, GREY, "Check your phone.");
-                hint("BACK: close");
+                closeHint();
                 return;
         }
         if ("used".equals(model.why)) { // what the offer was used for isn't known, so nothing is said about it
             text(90, 25, YELLOW, "That offer was");
             text(118, 25, YELLOW, "already used.");
             text(158, 21, WHITE, "Check your phone.");
-            hint("BACK: close");
+            closeHint();
             return;
         }
         // Refused.

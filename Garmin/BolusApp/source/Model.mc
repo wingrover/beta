@@ -28,6 +28,8 @@ enum BolusState {
 // Beta decides what is safe. This asks, shows the answer, and makes sure that a dose is sent only after UP then
 // START, and only once.
 class Model {
+    // How long to wait for Beta to answer. Beta ignores a dose that was held up for longer than this, because by then
+    // the watch says "Not sure": `longestHoldUp` in WatchBolusMessage.swift. Change both together.
     static const ANSWER_LIMIT_MS = 10000;
     static const CONFIRM_LIMIT_MS = 10000;
     static const SILENCE_LIMIT_MS = 30000;
@@ -120,8 +122,14 @@ class Model {
 
     // MARK: Buttons
 
-    // `key` is :up, :down, :start or :back. Returns false if the app should close.
+    // `key` is :up, :down, :start or :back. Returns false if the app should close. It never closes while a dose
+    // or a stop may still be waiting to leave the watch.
     function onButton(key as Symbol) as Boolean {
+        return staysOpen(key) || !canClose();
+    }
+
+    // Does what the button is for. Returns false if the button asks to close the app.
+    private function staysOpen(key as Symbol) as Boolean {
         var seen = state;
         onTick(_clock.invoke());
         if (state != seen) {
@@ -155,9 +163,11 @@ class Model {
                     sendBeforeClosing({ "t" => "stop", "id" => _sentId });
                 }
                 break;
-            case STATE_SENDING:
-            case STATE_STOPPING:
-                return key != :back || !canClose();
+            case STATE_NO_PHONE:
+                if (key == :start) {
+                    askStatus();
+                }
+                break;
             case STATE_CANT_TELL:
                 // START says "I've checked", so it only counts once the screen has asked for that.
                 if (key == :start && _isShown) {
@@ -268,9 +278,11 @@ class Model {
         }
         _sentId = id;
         _newsAtMs = _clock.invoke();
-        _outcomeAskedAtMs = _newsAtMs; // no need to ask until this has had time to be answered
+        _outcomeAskedAtMs = _newsAtMs; // so the first ask comes ASK_AGAIN_MS from now
         setState(STATE_SENDING);
-        sendBeforeClosing({ "t" => "give", "id" => id, "g" => grams, "cu" => centiunits });
+        // Beta uses this to tell whether the message was held up on its way.
+        var waited = (_clock.invoke() - _offerAtMs) / 1000;
+        sendBeforeClosing({ "t" => "give", "id" => id, "g" => grams, "cu" => centiunits, "w" => waited });
     }
 
     // Closing the app might cancel a message that hasn't left the watch, so BACK waits for it, but not for long.
@@ -370,8 +382,9 @@ class Model {
         if (silentMs >= limitMs) {
             setState(STATE_NOT_SURE);
         }
-        // CHECKING has already asked, so it asks again without waiting for the silence to grow.
-        if (silentMs >= ANSWER_LIMIT_MS || state == STATE_CHECKING) {
+        // CHECKING has already asked, so it asks again without waiting for the silence to grow. SENDING asks once before
+        // its time runs out, because the pump can take longer than that to accept a dose Beta already has.
+        if (silentMs >= ANSWER_LIMIT_MS || state == STATE_CHECKING || state == STATE_SENDING) {
             askOutcomeIfDue(nowMs);
         }
     }

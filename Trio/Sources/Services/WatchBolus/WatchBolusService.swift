@@ -89,7 +89,8 @@ actor WatchBolusService {
         switch request {
         case let .status(n): reply(await status(n: n))
         case let .offer(grams): reply(await offer(grams: grams))
-        case let .give(id, grams, centiunits): reply(await give(id: id, grams: grams, centiunits: centiunits))
+        case let .give(id, grams, centiunits, waited):
+            reply(await give(id: id, grams: grams, centiunits: centiunits, waited: waited))
         case let .outcome(id): reply(await outcome(id: id))
         case let .stop(id): reply(await stop(id: id))
         }
@@ -166,11 +167,11 @@ actor WatchBolusService {
 
     // MARK: - Giving a dose
 
-    private func give(id: String, grams: Int, centiunits: Int) async -> [String: Any] {
+    private func give(id: String, grams: Int, centiunits: Int, waited: Int?) async -> [String: Any] {
         // Taken before the claim, which can be slow, so that the time it takes counts too.
         let startedAt = now()
 
-        switch ledger.claim(id: id, grams: grams, centiunits: centiunits) {
+        switch ledger.claim(id: id, grams: grams, centiunits: centiunits, waited: waited) {
         case .claimed: break
         // The ledger has recorded what became of it, including why it was refused.
         case .expired,

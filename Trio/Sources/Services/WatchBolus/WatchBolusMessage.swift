@@ -6,13 +6,22 @@ import Foundation
 enum WatchBolus {
     /// How long an offer can be used for, in seconds, by Beta's clock.
     static let offerLifetime = 60
+    /// The longest a `give` can be held up on its way, in seconds. After this long without an answer the watch says
+    /// "Not sure", and the user may give the bolus by hand, so a later `give` must do nothing.
+    /// The same as `ANSWER_LIMIT_MS` in `Garmin/BolusApp/source/Model.mc`; change both together.
+    static let longestHoldUp: TimeInterval = 10
+    /// How much longer than the offer has existed the watch may say it had it, in seconds. Allows for rounding and for
+    /// two clocks running at slightly different speeds.
+    static let waitTolerance: TimeInterval = 2
 
     /// What the watch can ask for.
     enum Request: Equatable {
         /// `n` numbers the ask, so the watch can match the answer to it.
         case status(n: Int?)
         case offer(grams: Int)
-        case give(id: String, grams: Int, centiunits: Int)
+        /// `waited` is the whole seconds from when the offer reached the watch to when it sent this. `nil` if missing or
+        /// unreadable: the claim then refuses the dose, so the watch still gets an answer.
+        case give(id: String, grams: Int, centiunits: Int, waited: Int?)
         case outcome(id: String)
         case stop(id: String)
     }
@@ -101,7 +110,7 @@ extension WatchBolus.Request {
             self = .offer(grams: grams)
         case "give":
             guard let id, let grams, let centiunits else { return nil }
-            self = .give(id: id, grams: grams, centiunits: centiunits)
+            self = .give(id: id, grams: grams, centiunits: centiunits, waited: Self.wholeNumber(message["w"]))
         case "outcome":
             guard let id else { return nil }
             self = .outcome(id: id)

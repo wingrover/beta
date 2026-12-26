@@ -52,7 +52,8 @@ final class WatchBolusLedger: @unchecked Sendable {
     }
 
     /// Uses up an offer. Only `.claimed` allows a dose, and an offer gets that answer at most once.
-    func claim(id: String, grams: Int, centiunits: Int) -> WatchBolus.Claim {
+    /// `waited` is how many seconds the watch says it had the offer before it sent the dose.
+    func claim(id: String, grams: Int, centiunits: Int, waited: Int?) -> WatchBolus.Claim {
         lock.lock()
         defer { lock.unlock() }
         guard var entries = load() else { return .unreadable }
@@ -61,7 +62,7 @@ final class WatchBolusLedger: @unchecked Sendable {
         guard entries[index].grams == grams else { return .notFound }
 
         let age = now().timeIntervalSince(entries[index].offeredAt)
-        guard age >= 0, age < TimeInterval(WatchBolus.offerLifetime) else {
+        guard age >= 0, age < TimeInterval(WatchBolus.offerLifetime), Self.cameInTime(offerAge: age, waited: waited) else {
             // Closed for good, so setting the clock back can't make it usable again.
             entries[index].closeIfUnused()
             loadedEntries = entries
@@ -82,6 +83,14 @@ final class WatchBolusLedger: @unchecked Sendable {
         }
         loadedEntries = entries
         return .claimed(entries[index])
+    }
+
+    /// Whether the dose came without being held up for long. The offer's age by Beta's clock, less the time the watch says
+    /// it had the offer, is how long the messages took. So the two clocks needn't agree.
+    private static func cameInTime(offerAge: TimeInterval, waited: Int?) -> Bool {
+        guard let waited, waited >= 0 else { return false }
+        let heldUp = offerAge - TimeInterval(waited)
+        return heldUp <= WatchBolus.longestHoldUp && heldUp >= -WatchBolus.waitTolerance
     }
 
     /// Records progress or an outcome. Ignored if it would undo what is already known; see `canMove`.

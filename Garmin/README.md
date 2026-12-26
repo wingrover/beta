@@ -22,10 +22,14 @@ A dose is sent once and never again by itself. If the watch can't tell what happ
 
 | It says | What to do |
 |---|---|
-| Beta hasn't confirmed it, or stopped answering | Check your phone. The watch keeps asking, and stays locked until Beta answers, even if you close the app |
-| Beta can't tell if it was given | Check your phone, then press START to say you have |
+| Beta hasn't confirmed it, or stopped answering | The dose may still be on its way or going in. Beta ignores a message delayed by more than about 10 seconds. **Before giving a bolus by hand, wait until the watch shows what happened, or for one minute, then look at the pump history in Beta.** The watch keeps asking, and stays locked until Beta answers, even if you close the app |
+| Beta can't tell if it was given | Wait one minute, then look at the pump history in Beta before giving a bolus by hand. Press START to say you've checked |
 
 "At least 1.8 of 4.2 U" means that more may have gone in.
+
+After any bolus, Beta refuses another from the watch for about 10 to 15 minutes. It waits until the loop has counted the first one.
+
+**"No phone"** means that no dose was sent. START tries again.
 
 ## Build
 
@@ -49,6 +53,8 @@ This makes `Garmin/BolusApp/bin/BolusApp.prg`. It fails if any test code got int
 ## Install on the watch
 
 This is a private install; nothing goes to the Connect IQ store.
+
+**Install the new Beta build on your phone first, then this app.** The two must match: with an older Beta or an older watch app, doses may be refused or a delayed one not caught.
 
 1. Plug the watch into a computer over USB. A Mac needs an MTP app to see its files.
 2. Copy `BolusApp.prg` into `GARMIN/APPS` on the watch. Don't copy anything from `bin/simulator`.

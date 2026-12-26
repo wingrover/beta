@@ -15,13 +15,13 @@ import Testing
     }
 
     private func give(id: Any = "a1", grams: Any = 45, centiunits: Any = 420) -> WatchBolus.Request? {
-        request(["t": "give", "id": id, "g": grams, "cu": centiunits])
+        request(["t": "give", "id": id, "g": grams, "cu": centiunits, "w": 0])
     }
 
     @Test("Each message in the table is understood") func parsesEveryRequest() {
         #expect(request(["t": "status"]) == .status(n: nil))
         #expect(request(["t": "offer", "g": 45]) == .offer(grams: 45))
-        #expect(give() == .give(id: "a1", grams: 45, centiunits: 420))
+        #expect(give() == .give(id: "a1", grams: 45, centiunits: 420, waited: 0))
         #expect(request(["t": "outcome", "id": "a1"]) == .outcome(id: "a1"))
         #expect(request(["t": "stop", "id": "a1"]) == .stop(id: "a1"))
         #expect(request(["t": "status", "extra": 1]) == .status(n: nil))
@@ -39,10 +39,10 @@ import Testing
     }
 
     @Test("Grams and dose must be whole numbers, zero or more") func parsesNumbersFromTheWatch() {
-        let expected = WatchBolus.Request.give(id: "a1", grams: 45, centiunits: 420)
+        let expected = WatchBolus.Request.give(id: "a1", grams: 45, centiunits: 420, waited: 0)
         #expect(give(grams: NSNumber(value: 45), centiunits: NSNumber(value: 420)) == expected)
         #expect(give(grams: NSNumber(value: 45.0), centiunits: NSNumber(value: 420.0)) == expected)
-        #expect(give(grams: NSNumber(value: 0), centiunits: NSNumber(value: 1)) == .give(id: "a1", grams: 0, centiunits: 1))
+        #expect(give(grams: NSNumber(value: 0), centiunits: NSNumber(value: 1)) == .give(id: "a1", grams: 0, centiunits: 1, waited: 0))
 
         let bad: [Any] = [
             -1, 4.5, "45", true, false, NSNumber(value: true), NSNumber(value: false), NSNull(),
@@ -55,8 +55,21 @@ import Testing
         }
 
         #expect(request(["t": "offer"]) == nil)
-        #expect(request(["t": "give", "id": "a1", "g": 45]) == nil)
-        #expect(request(["t": "give", "id": "a1", "cu": 420]) == nil)
+        #expect(request(["t": "give", "id": "a1", "g": 45, "w": 0]) == nil)
+        #expect(request(["t": "give", "id": "a1", "cu": 420, "w": 0]) == nil)
+    }
+
+    @Test("A give without a usable wait is still understood, so that it gets an answer") func parsesTheWait() {
+        func waited(_ value: Any) -> WatchBolus.Request? {
+            request(["t": "give", "id": "a1", "g": 45, "cu": 420, "w": value])
+        }
+        func expected(_ waited: Int?) -> WatchBolus.Request { .give(id: "a1", grams: 45, centiunits: 420, waited: waited) }
+        #expect(waited(NSNumber(value: 7)) == expected(7))
+        #expect(waited(0) == expected(0))
+        for value: Any in [-1, 1.5, "7", true, NSNull(), Double.nan, Int.max] {
+            #expect(waited(value) == expected(nil), "w: \(value)")
+        }
+        #expect(request(["t": "give", "id": "a1", "g": 45, "cu": 420]) == expected(nil))
     }
 
     @Test("An id must be text that isn't empty") func rejectsBadIDs() {
@@ -160,8 +173,8 @@ import Testing
         var expected = offer
         expected.centiunits = 400
         expected.phase = .working
-        #expect(ledger.claim(id: offer.id, grams: 45, centiunits: 400) == .claimed(expected), "The confirmed dose is recorded")
-        #expect(ledger.claim(id: offer.id, grams: 45, centiunits: 400) == .used)
+        #expect(ledger.claim(id: offer.id, grams: 45, centiunits: 400, waited: 0) == .claimed(expected), "The confirmed dose is recorded")
+        #expect(ledger.claim(id: offer.id, grams: 45, centiunits: 400, waited: 0) == .used)
         #expect(ledger.entry(offer.id) == expected)
     }
 
@@ -172,7 +185,8 @@ import Testing
             now = start
             let offer = try #require(ledger.offer(grams: 45, centiunits: 420))
             now = start.addingTimeInterval(seconds)
-            return ledger.claim(id: offer.id, grams: 45, centiunits: 420)
+            // Sent without delay, so only the offer's age decides.
+            return ledger.claim(id: offer.id, grams: 45, centiunits: 420, waited: max(0, Int(seconds)))
         }
         #expect(try isClaimed(claim(after: 0)))
         #expect(try isClaimed(claim(after: 59)))
@@ -185,26 +199,49 @@ import Testing
         let ledger = openLedger()
         let offer = try #require(ledger.offer(grams: 45, centiunits: 420))
         now += 60
-        #expect(ledger.claim(id: offer.id, grams: 45, centiunits: 420) == .expired)
+        #expect(ledger.claim(id: offer.id, grams: 45, centiunits: 420, waited: 60) == .expired)
         now -= 30
-        #expect(ledger.claim(id: offer.id, grams: 45, centiunits: 420) == .used)
-        #expect(openLedger().claim(id: offer.id, grams: 45, centiunits: 420) == .used)
+        #expect(ledger.claim(id: offer.id, grams: 45, centiunits: 420, waited: 30) == .used)
+        #expect(openLedger().claim(id: offer.id, grams: 45, centiunits: 420, waited: 0) == .used)
         #expect(ledger.entry(offer.id)?.phase == .refused)
         #expect(ledger.entry(offer.id)?.reason == .expired)
+    }
+
+    /// The offer is used `age` seconds after it was made, by a message sent `waited` seconds after it reached the watch.
+    /// The rest is how long the messages were held up.
+    @Test("A give held up for over 10 seconds, or with a wait that can't be true, closes the offer", arguments: [
+        (age: 5, waited: 5, isAllowed: true), (30, 20, true), (30, 19, false), (59, 0, false),
+        (10, 0, true), (11, 0, false),
+        // Clocks and rounding differ a little, but the watch can't have had the offer for longer than it has existed.
+        (5, 7, true), (5, 8, false),
+        (5, nil, false), (5, -1, false)
+    ] as [(age: Int, waited: Int?, isAllowed: Bool)]) func heldUpGiveIsRefused(
+        age: Int, waited: Int?, isAllowed: Bool
+    ) throws {
+        let ledger = openLedger()
+        let offer = try #require(ledger.offer(grams: 45, centiunits: 420))
+        now += TimeInterval(age)
+        let claim = ledger.claim(id: offer.id, grams: 45, centiunits: 420, waited: waited)
+        #expect(isClaimed(claim) == isAllowed)
+        guard !isAllowed else { return }
+
+        #expect(claim == .expired)
+        expectClosed(offer, in: ledger)
+        #expect(openLedger().entry(offer.id)?.reason == .expired)
     }
 
     @Test("Grams must match the offer") func gramsMustMatchTheOffer() throws {
         let ledger = openLedger()
         let offer = try #require(ledger.offer(grams: 45, centiunits: 420))
-        #expect(ledger.claim(id: offer.id, grams: 60, centiunits: 420) == .notFound)
+        #expect(ledger.claim(id: offer.id, grams: 60, centiunits: 420, waited: 0) == .notFound)
         #expect(ledger.entry(offer.id) == offer)
-        #expect(isClaimed(ledger.claim(id: offer.id, grams: 45, centiunits: 420)))
+        #expect(isClaimed(ledger.claim(id: offer.id, grams: 45, centiunits: 420, waited: 0)))
     }
 
     @Test("An unknown id is not found, and other offers are untouched") func unknownIDIsNotFound() throws {
         let ledger = openLedger()
         let offer = try #require(ledger.offer(grams: 45, centiunits: 420))
-        #expect(ledger.claim(id: "nope", grams: 45, centiunits: 420) == .notFound)
+        #expect(ledger.claim(id: "nope", grams: 45, centiunits: 420, waited: 0) == .notFound)
         #expect(ledger.entry("nope") == nil)
         #expect(ledger.entry(offer.id) == offer)
     }
@@ -212,13 +249,13 @@ import Testing
     @Test("A used offer stays used at any age, with any grams, after a restart") func usedStaysUsed() throws {
         let ledger = openLedger()
         let offer = try #require(ledger.offer(grams: 45, centiunits: 420))
-        #expect(isClaimed(ledger.claim(id: offer.id, grams: 45, centiunits: 420)))
+        #expect(isClaimed(ledger.claim(id: offer.id, grams: 45, centiunits: 420, waited: 0)))
         ledger.finish(id: offer.id, phase: .delivered, done: 420, reason: nil)
         for seconds: TimeInterval in [0, 60, 3600, -7200] {
             now += seconds
-            #expect(ledger.claim(id: offer.id, grams: 45, centiunits: 420) == .used)
-            #expect(ledger.claim(id: offer.id, grams: 60, centiunits: 420) == .used)
-            #expect(openLedger().claim(id: offer.id, grams: 45, centiunits: 420) == .used)
+            #expect(ledger.claim(id: offer.id, grams: 45, centiunits: 420, waited: 0) == .used)
+            #expect(ledger.claim(id: offer.id, grams: 60, centiunits: 420, waited: 0) == .used)
+            #expect(openLedger().claim(id: offer.id, grams: 45, centiunits: 420, waited: 0) == .used)
         }
     }
 
@@ -229,7 +266,7 @@ import Testing
             let lock = NSLock()
             nonisolated(unsafe) var claims: [WatchBolus.Claim] = []
             DispatchQueue.concurrentPerform(iterations: 20) { _ in
-                let claim = ledger.claim(id: offer.id, grams: 45, centiunits: 420)
+                let claim = ledger.claim(id: offer.id, grams: 45, centiunits: 420, waited: 0)
                 lock.lock()
                 claims.append(claim)
                 lock.unlock()
@@ -242,11 +279,11 @@ import Testing
     @Test("Work cut off by a restart reads as unknown") func restartMakesWorkUnknown() throws {
         let ledger = openLedger()
         let working = try #require(ledger.offer(grams: 45, centiunits: 420))
-        #expect(isClaimed(ledger.claim(id: working.id, grams: 45, centiunits: 420)))
+        #expect(isClaimed(ledger.claim(id: working.id, grams: 45, centiunits: 420, waited: 0)))
         let delivering = try #require(ledger.offer(grams: 30, centiunits: 300))
-        #expect(isClaimed(ledger.claim(id: delivering.id, grams: 30, centiunits: 300)))
+        #expect(isClaimed(ledger.claim(id: delivering.id, grams: 30, centiunits: 300, waited: 0)))
         let delivered = try #require(ledger.offer(grams: 20, centiunits: 200))
-        #expect(isClaimed(ledger.claim(id: delivered.id, grams: 20, centiunits: 200)))
+        #expect(isClaimed(ledger.claim(id: delivered.id, grams: 20, centiunits: 200, waited: 0)))
         ledger.finish(id: delivering.id, phase: .delivering, done: 100, reason: nil)
         ledger.finish(id: delivered.id, phase: .delivered, done: 200, reason: nil)
 
@@ -255,8 +292,8 @@ import Testing
         #expect(restarted.entry(delivering.id)?.phase == .unknown)
         #expect(restarted.entry(delivering.id)?.doneCentiunits == 100)
         #expect(restarted.entry(delivered.id)?.phase == .delivered)
-        #expect(restarted.claim(id: working.id, grams: 45, centiunits: 420) == .used)
-        #expect(restarted.claim(id: delivering.id, grams: 30, centiunits: 300) == .used)
+        #expect(restarted.claim(id: working.id, grams: 45, centiunits: 420, waited: 0) == .used)
+        #expect(restarted.claim(id: delivering.id, grams: 30, centiunits: 300, waited: 0) == .used)
     }
 
     @Test("If the file can't be written, nothing is offered or claimed") func unwritableFileRefuses() throws {
@@ -264,35 +301,35 @@ import Testing
         let offer = try #require(ledger.offer(grams: 45, centiunits: 420))
         try makeUnwritable()
         #expect(ledger.offer(grams: 30, centiunits: 300) == nil)
-        #expect(ledger.claim(id: offer.id, grams: 45, centiunits: 420) == .notSaved)
+        #expect(ledger.claim(id: offer.id, grams: 45, centiunits: 420, waited: 0) == .notSaved)
     }
 
     @Test("An offer whose claim wasn't saved can't be used later") func unsavedClaimIsDead() throws {
         let ledger = openLedger()
         let offer = try #require(ledger.offer(grams: 45, centiunits: 420))
         try makeUnwritable()
-        #expect(ledger.claim(id: offer.id, grams: 45, centiunits: 420) == .notSaved)
+        #expect(ledger.claim(id: offer.id, grams: 45, centiunits: 420, waited: 0) == .notSaved)
         #expect(ledger.entry(offer.id)?.phase == .refused)
         #expect(ledger.entry(offer.id)?.reason == .saveFailed)
 
         // Writing works again. The user was told "refused" and asks for a new offer; the old message then turns up late.
         try makeFolder()
         #expect(ledger.offer(grams: 45, centiunits: 420) != nil)
-        #expect(ledger.claim(id: offer.id, grams: 45, centiunits: 420) == .used)
-        #expect(openLedger().claim(id: offer.id, grams: 45, centiunits: 420) == .used)
+        #expect(ledger.claim(id: offer.id, grams: 45, centiunits: 420, waited: 0) == .used)
+        #expect(openLedger().claim(id: offer.id, grams: 45, centiunits: 420, waited: 0) == .used)
     }
 
     @Test("A damaged file starts empty") func corruptFileStartsEmpty() throws {
         let first = openLedger()
         let used = try #require(first.offer(grams: 45, centiunits: 420))
-        #expect(isClaimed(first.claim(id: used.id, grams: 45, centiunits: 420)))
+        #expect(isClaimed(first.claim(id: used.id, grams: 45, centiunits: 420, waited: 0)))
         let unused = try #require(first.offer(grams: 45, centiunits: 420))
         try Data("not json".utf8).write(to: file)
 
         let ledger = openLedger()
         for id in [used.id, unused.id] {
             #expect(ledger.entry(id) == nil)
-            #expect(ledger.claim(id: id, grams: 45, centiunits: 420) == .notFound)
+            #expect(ledger.claim(id: id, grams: 45, centiunits: 420, waited: 0) == .notFound)
         }
         #expect(ledger.offer(grams: 45, centiunits: 420) != nil, "It works again from here")
     }
@@ -301,7 +338,7 @@ import Testing
     @Test("A file that can't be read yet is left alone, and read once it can be") func unreadableFileIsKept() throws {
         let first = openLedger()
         let offer = try #require(first.offer(grams: 45, centiunits: 420))
-        #expect(isClaimed(first.claim(id: offer.id, grams: 45, centiunits: 420)))
+        #expect(isClaimed(first.claim(id: offer.id, grams: 45, centiunits: 420, waited: 0)))
 
         let aside = folder.appendingPathComponent("aside.json")
         try FileManager.default.moveItem(at: file, to: aside)
@@ -309,13 +346,13 @@ import Testing
 
         let ledger = openLedger()
         #expect(ledger.offer(grams: 30, centiunits: 300) == nil)
-        #expect(ledger.claim(id: offer.id, grams: 45, centiunits: 420) == .unreadable)
+        #expect(ledger.claim(id: offer.id, grams: 45, centiunits: 420, waited: 0) == .unreadable)
         #expect(ledger.entry(offer.id) == nil)
         ledger.finish(id: offer.id, phase: .delivered, done: 420, reason: nil)
 
         try FileManager.default.removeItem(at: file)
         try FileManager.default.moveItem(at: aside, to: file)
-        #expect(ledger.claim(id: offer.id, grams: 45, centiunits: 420) == .used)
+        #expect(ledger.claim(id: offer.id, grams: 45, centiunits: 420, waited: 0) == .used)
         #expect(ledger.entry(offer.id)?.phase == .unknown)
         #expect(ledger.offer(grams: 30, centiunits: 300) != nil)
     }
@@ -337,7 +374,7 @@ import Testing
         ledger.finish(id: offer.id, phase: .delivering, done: 10, reason: nil)
         #expect(ledger.entry(offer.id) == offer, "Only a claim can start work")
 
-        #expect(isClaimed(ledger.claim(id: offer.id, grams: 45, centiunits: 420)))
+        #expect(isClaimed(ledger.claim(id: offer.id, grams: 45, centiunits: 420, waited: 0)))
         ledger.finish(id: offer.id, phase: .delivering, done: 100, reason: nil)
         #expect(ledger.entry(offer.id)?.phase == .delivering)
         ledger.finish(id: offer.id, phase: .unknown, done: 100, reason: nil)
@@ -358,14 +395,14 @@ import Testing
         let ledger = openLedger()
         let offer = try #require(ledger.offer(grams: 45, centiunits: 420))
         ledger.finish(id: offer.id, phase: .refused, done: 0, reason: .pumpBusy)
-        #expect(ledger.claim(id: offer.id, grams: 45, centiunits: 420) == .used)
-        #expect(openLedger().claim(id: offer.id, grams: 45, centiunits: 420) == .used)
+        #expect(ledger.claim(id: offer.id, grams: 45, centiunits: 420, waited: 0) == .used)
+        #expect(openLedger().claim(id: offer.id, grams: 45, centiunits: 420, waited: 0) == .used)
     }
 
     @Test("The true outcome shows even if it can't be written") func unsavedFinishStillShows() throws {
         let ledger = openLedger()
         let offer = try #require(ledger.offer(grams: 45, centiunits: 420))
-        #expect(isClaimed(ledger.claim(id: offer.id, grams: 45, centiunits: 420)))
+        #expect(isClaimed(ledger.claim(id: offer.id, grams: 45, centiunits: 420, waited: 0)))
         try makeUnwritable()
         ledger.finish(id: offer.id, phase: .delivered, done: 420, reason: nil)
         #expect(ledger.entry(offer.id)?.phase == .delivered)
@@ -377,13 +414,13 @@ import Testing
         #expect(ledger.entry(offer.id)?.phase == .refused)
         #expect(ledger.entry(offer.id)?.reason == .expired)
         #expect(ledger.entry(offer.id)?.doneCentiunits == 0)
-        #expect(ledger.claim(id: offer.id, grams: offer.grams, centiunits: offer.centiunits) == .used)
+        #expect(ledger.claim(id: offer.id, grams: offer.grams, centiunits: offer.centiunits, waited: 0) == .used)
     }
 
     @Test("A new offer closes the older unused one") func newOfferClosesOlder() throws {
         let ledger = openLedger()
         let used = try #require(ledger.offer(grams: 20, centiunits: 200))
-        #expect(isClaimed(ledger.claim(id: used.id, grams: 20, centiunits: 200)))
+        #expect(isClaimed(ledger.claim(id: used.id, grams: 20, centiunits: 200, waited: 0)))
         let older = try #require(ledger.offer(grams: 45, centiunits: 420))
         let newer = try #require(ledger.offer(grams: 30, centiunits: 300))
 
@@ -392,7 +429,7 @@ import Testing
 
         expectClosed(older, in: ledger)
         #expect(ledger.entry(used.id)?.phase == .working, "A dose under way is untouched")
-        #expect(isClaimed(ledger.claim(id: newer.id, grams: 30, centiunits: 300)))
+        #expect(isClaimed(ledger.claim(id: newer.id, grams: 30, centiunits: 300, waited: 0)))
     }
 
     @Test("A new offer that can't be written leaves the older one as it was") func failedOfferChangesNothing() throws {
@@ -404,7 +441,7 @@ import Testing
 
         try makeFolder()
         now += 60
-        #expect(ledger.claim(id: older.id, grams: 45, centiunits: 420) == .expired, "Its 60 seconds did not start again")
+        #expect(ledger.claim(id: older.id, grams: 45, centiunits: 420, waited: 60) == .expired, "Its 60 seconds did not start again")
     }
 
     @Test("An unused offer doesn't survive a restart") func restartClosesUnusedOffers() throws {
@@ -419,7 +456,7 @@ import Testing
         let offer = try #require(ledger.offer(grams: 45, centiunits: 420))
         let saved = try Data(contentsOf: file)
         try makeUnwritable()
-        #expect(ledger.claim(id: offer.id, grams: 45, centiunits: 420) == .notSaved)
+        #expect(ledger.claim(id: offer.id, grams: 45, centiunits: 420, waited: 0) == .notSaved)
 
         // The file still says "offered", as it did before the failed write.
         try makeFolder()
@@ -445,16 +482,16 @@ import Testing
         try FileManager.default.setAttributes([.posixPermissions: 0o300], ofItemAtPath: folder.path)
         defer { try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: folder.path) }
 
-        #expect(ledger.claim(id: offer.id, grams: 45, centiunits: 420) == .notSaved)
+        #expect(ledger.claim(id: offer.id, grams: 45, centiunits: 420, waited: 0) == .notSaved)
         #expect(ledger.offer(grams: 30, centiunits: 300) == nil)
-        #expect(ledger.claim(id: offer.id, grams: 45, centiunits: 420) == .used)
+        #expect(ledger.claim(id: offer.id, grams: 45, centiunits: 420, waited: 0) == .used)
     }
 
     @Test("A dose that isn't settled is never dropped for its age") func keepsUnsettledDoses() throws {
         let ledger = openLedger()
         func claimed(then phase: WatchBolus.Phase?) throws -> WatchBolus.Entry {
             let offer = try #require(ledger.offer(grams: 45, centiunits: 420))
-            #expect(isClaimed(ledger.claim(id: offer.id, grams: 45, centiunits: 420)))
+            #expect(isClaimed(ledger.claim(id: offer.id, grams: 45, centiunits: 420, waited: 0)))
             if let phase { ledger.finish(id: offer.id, phase: phase, done: 0, reason: nil) }
             return offer
         }
@@ -476,7 +513,7 @@ import Testing
         let ledger = openLedger()
         func delivering() throws -> String {
             let offer = try #require(ledger.offer(grams: 45, centiunits: 420))
-            #expect(isClaimed(ledger.claim(id: offer.id, grams: 45, centiunits: 420)))
+            #expect(isClaimed(ledger.claim(id: offer.id, grams: 45, centiunits: 420, waited: 0)))
             ledger.finish(id: offer.id, phase: .delivering, done: 100, reason: nil)
             return offer.id
         }
@@ -497,7 +534,7 @@ import Testing
     @Test("When the pump answered is kept, and files from before that still work") func remembersTheAnswer() throws {
         let ledger = openLedger()
         let id = try #require(ledger.offer(grams: 45, centiunits: 420)).id
-        _ = ledger.claim(id: id, grams: 45, centiunits: 420)
+        _ = ledger.claim(id: id, grams: 45, centiunits: 420, waited: 0)
         let answeredAt = now.addingTimeInterval(5)
         ledger.finish(id: id, phase: .delivering, done: 0, reason: nil, answeredAt: answeredAt)
         ledger.finish(id: id, phase: .unknown, done: 0, reason: nil)
@@ -520,7 +557,7 @@ import Testing
         now += 1
         #expect(ledger.offer(grams: 30, centiunits: 300) != nil)
         #expect(openLedger().entry(offer.id) == nil)
-        #expect(ledger.claim(id: offer.id, grams: 45, centiunits: 420) == .notFound)
+        #expect(ledger.claim(id: offer.id, grams: 45, centiunits: 420, waited: 0) == .notFound)
     }
 }
 
@@ -675,8 +712,8 @@ private final class FakeBeta: @unchecked Sendable {
         try #require(ledger.offer(grams: grams, centiunits: centiunits)).id
     }
 
-    private func give(_ id: String, grams: Int = 45, centiunits: Int = 420) async -> Reply {
-        await send(.give(id: id, grams: grams, centiunits: centiunits))
+    private func give(_ id: String, grams: Int = 45, centiunits: Int = 420, waited: Int? = 0) async -> Reply {
+        await send(.give(id: id, grams: grams, centiunits: centiunits, waited: waited))
     }
 
     private func startDose() async throws -> String {
@@ -757,9 +794,53 @@ private final class FakeBeta: @unchecked Sendable {
     @Test("A dose confirmed too late does nothing") func lateGiveDoesNothing() async throws {
         let id = try offer()
         beta.now += 60
-        #expect(await give(id) == Reply("refused", why: "expired"))
-        #expect(await give(id) == Reply("refused", why: "expired"))
+        #expect(await give(id, waited: 60) == Reply("refused", why: "expired"))
+        #expect(await give(id, waited: 60) == Reply("refused", why: "expired"))
         #expect(beta.calls.isEmpty)
+    }
+
+    /// By then the watch says "Not sure", and the user may be giving the bolus by hand.
+    @Test("A give that was held up on its way does nothing, and is answered") func heldUpGiveDoesNothing() async throws {
+        for (delay, waited) in [(16, 5), (5, nil), (5, 8)] as [(TimeInterval, Int?)] {
+            let id = try offer()
+            beta.now += delay
+            #expect(await give(id, waited: waited) == Reply("refused", why: "expired"))
+            #expect(await give(id, waited: 5) == Reply("refused", why: "expired"), "A better copy doesn't bring it back")
+        }
+        #expect(beta.calls.isEmpty)
+
+        let id = try offer()
+        beta.now += 15
+        #expect(await give(id, waited: 5) == Reply("delivering"), "10 seconds is still in time")
+    }
+
+    @Test("A late copy of a give that worked reports its dose, whatever its wait") func lateRepeatReportsTheDose() async throws {
+        let id = try await startDose()
+        _ = await progress(0.43)
+        beta.now += 40
+        for waited in [0, nil, 500] {
+            #expect(await give(id, waited: waited) == Reply("delivering", done: 180))
+        }
+        _ = await progress(1)
+        #expect(await give(id, waited: nil) == Reply("delivered", done: 420))
+        #expect(beta.calls.isEmpty)
+        #expect(beta.enactedUnits.count == 1)
+    }
+
+    /// The watch asks after 5 seconds without an answer, which can be at any point in the work.
+    @Test("Asking about a dose being worked on says 'working', and changes nothing") func outcomeDuringGive() async throws {
+        let id = try offer()
+        nonisolated(unsafe) var answers: [Reply] = []
+        let ask = { answers.append(await self.send(.outcome(id: id))) }
+        beta.duringCheck = ask
+        beta.duringSaveCarbs = ask
+        beta.beforePump = ask
+        beta.duringEnact = ask
+        #expect(await give(id) == Reply("delivering"))
+        #expect(answers == Array(repeating: Reply("working"), count: 4))
+        #expect(beta.calls == ["check", "saveCarbs", "enact"])
+        #expect(beta.historyAsks.isEmpty)
+        #expect(await progress(1) == Reply("delivered", done: 420))
     }
 
     @Test("The same message twice gives one dose") func repeatedGiveDosesOnce() async throws {
@@ -776,7 +857,7 @@ private final class FakeBeta: @unchecked Sendable {
         let id = try offer()
         await withTaskGroup(of: Void.self) { group in
             for _ in 0 ..< 20 {
-                group.addTask { await self.service.handle(.give(id: id, grams: 45, centiunits: 420)) { _ in } }
+                group.addTask { await self.service.handle(.give(id: id, grams: 45, centiunits: 420, waited: 0)) { _ in } }
             }
         }
         #expect(beta.calls == ["check", "saveCarbs", "enact"])
@@ -812,7 +893,7 @@ private final class FakeBeta: @unchecked Sendable {
             ledger: WatchBolusLedger(file: file, now: { beta.now }), actions: beta.actions, now: { beta.now }
         )
         nonisolated(unsafe) var replies: [Reply] = []
-        await restarted.handle(.give(id: id, grams: 45, centiunits: 420)) { replies.append(Reply($0)) }
+        await restarted.handle(.give(id: id, grams: 45, centiunits: 420, waited: 0)) { replies.append(Reply($0)) }
         #expect(replies == [Reply("notFound", done: nil)])
         #expect(beta.calls.isEmpty)
     }
@@ -1244,7 +1325,7 @@ private final class FakeBeta: @unchecked Sendable {
     @Test("An unknown dose is looked up whenever the watch asks about it") func unknownIsLookedUp() async throws {
         beta.enactResult = .unknown
         let asks: [(String) -> WatchBolus.Request] = [
-            { .outcome(id: $0) }, { .stop(id: $0) }, { .give(id: $0, grams: 45, centiunits: 420) }
+            { .outcome(id: $0) }, { .stop(id: $0) }, { .give(id: $0, grams: 45, centiunits: 420, waited: 0) }
         ]
         for ask in asks {
             let id = try offer()

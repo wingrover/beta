@@ -50,7 +50,7 @@ final class WatchBolusConnection {
     /// Answers one request. After a `give`, returns once its dose is over.
     func handle(_ request: WatchBolus.Request, reply: @escaping ([String: Any]) -> Void) async {
         await service.handle(request, reply: reply)
-        if case let .give(id, _, _) = request { await follow(id) }
+        if case let .give(id, _, _, _) = request { await follow(id) }
     }
 
     /// Keeps Beta running while the dose is delivered, and settles it if its progress never comes.

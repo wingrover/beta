@@ -30,10 +30,12 @@ Whole numbers only: `cu` is hundredths of a unit (4.2 U = 420), `g` grams, `bg` 
 
 | From | Message |
 |---|---|
-| Watch | `{t:"status", n}` · `{t:"offer", g}` · `{t:"give", id, g, cu}` · `{t:"outcome", id}` · `{t:"stop", id}` |
+| Watch | `{t:"status", n}` · `{t:"offer", g}` · `{t:"give", id, g, cu, w}` · `{t:"outcome", id}` · `{t:"stop", id}` |
 | Beta | `{t:"status", n, bg, trend, age, mmol, iob, step, maxcu, maxg, ok, why}` (`iob`, `step`, `maxcu` in hundredths; `mmol`, `ok` are 0/1) |
 | Beta | `{t:"offer", id, g, cu, ttl}`, or `{t:"no", why}` |
 | Beta | `{t:"result", id, s, g, cu, done, why}` (`done` = hundredths given so far) |
+
+`w` is the whole seconds from when the offer reached the watch to when `give` was sent. Beta takes it from the offer's age to see how long the message was held up. Over 10 s, or a `w` that is missing, negative or over 2 s more than the offer's age: the offer is closed as `refused`/`expired` and nothing is given. A repeated `give` for a used offer reports that offer's state, whatever its `w`.
 
 `n` numbers a status ask and Beta echoes it, so a queued old reply is never shown as current.
 

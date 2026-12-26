@@ -122,6 +122,7 @@ class Bench {
 
     function toDelivering() as Void {
         toSending();
+        model.onSent(last());
         replyResult("A", "delivering", 180);
     }
 
@@ -214,6 +215,35 @@ function lateStartDoesNotSend(logger as Test.Logger) as Boolean {
     b.press(:up);
     b.expectState(STATE_DOSE);
     Test.assertEqual(b.model.centiunits, 420);
+    return true;
+}
+
+// Beta uses this to tell whether the message was held up on its way.
+(:test, :simulator)
+function giveSaysHowLongTheOfferWaited(logger as Test.Logger) as Boolean {
+    var b = new Bench();
+    b.toCarbs();
+    b.press(:start);
+    b.wait(4000); // waiting for the offer doesn't count
+    b.replyOffer("A", 45, 420);
+    b.wait(7900);
+    b.press(:start);
+    b.press(:up);
+    b.press(:start);
+    b.expectCount("give", 1);
+    Test.assertEqual(b.last()["w"], 7);
+
+    // A new offer starts the count again.
+    var second = new Bench();
+    second.toDose();
+    second.wait(60000);
+    second.replyOffer("B", 45, 420);
+    second.wait(2000);
+    second.press(:start);
+    second.press(:up);
+    second.press(:start);
+    Test.assertEqual(second.last()["id"], "B");
+    Test.assertEqual(second.last()["w"], 2);
     return true;
 }
 
@@ -627,6 +657,33 @@ function silenceOrSendErrorIsNoPhone(logger as Test.Logger) as Boolean {
 }
 
 (:test, :simulator)
+function noPhoneCanTryAgain(logger as Test.Logger) as Boolean {
+    var b = new Bench();
+    b.toCarbs();
+    b.press(:start);
+    b.wait(10000);
+    b.expectState(STATE_NO_PHONE);
+    b.press(:start);
+    b.expectState(STATE_ASKING_STATUS);
+    b.expectCount("status", 2);
+    b.replyOffer("A", 45, 420); // the answer to the offer that was given up on
+    b.expectState(STATE_ASKING_STATUS);
+    b.model.onReply(b.status());
+    b.expectState(STATE_CARBS);
+    Test.assertEqual(b.model.grams, 45);
+    b.expectCount("give", 0);
+
+    var closing = new Bench();
+    closing.model.start();
+    closing.wait(10000);
+    closing.press(:up);
+    closing.expectState(STATE_NO_PHONE);
+    closing.press(:back);
+    Test.assert(closing.closed);
+    return true;
+}
+
+(:test, :simulator)
 function missingFiguresMeanNoDosing(logger as Test.Logger) as Boolean {
     var keys = ["bg", "age", "step", "maxcu", "maxg", "ok"];
     for (var i = 0; i < keys.size(); i++) {
@@ -755,6 +812,29 @@ function silenceIsNotSure(logger as Test.Logger) as Boolean {
     b.expectCount("offer", 0);
     b.expectCount("status", 0);
     Test.assertEqual(b.savedId(), "A");
+    return true;
+}
+
+// The pump can take over 10 s to accept a dose. Asking first means "Not sure" isn't shown for a dose Beta has.
+(:test, :simulator)
+function sendingAsksOnceBeforeNotSure(logger as Test.Logger) as Boolean {
+    var b = new Bench();
+    b.toSending();
+    b.wait(4999);
+    b.expectCount("outcome", 0);
+    b.wait(1);
+    b.expectCount("outcome", 1);
+    Test.assertEqual(b.last()["id"], "A");
+    b.wait(4999);
+    b.expectCount("outcome", 1);
+    b.expectState(STATE_SENDING);
+    b.replyResult("A", "working", 0);
+    b.expectState(STATE_WORKING);
+    b.wait(20000);
+    b.expectState(STATE_WORKING);
+    b.replyResult("A", "delivering", 0);
+    b.expectState(STATE_DELIVERING);
+    b.expectCount("give", 1);
     return true;
 }
 
@@ -1007,6 +1087,27 @@ function backWaitsForTheMessageToLeave(logger as Test.Logger) as Boolean {
     stop.wait(1);
     stop.press(:back);
     Test.assert(stop.closed);
+
+    // The same rule on every other screen it can lead to.
+    var screens = [STATE_NOT_SURE, STATE_CANT_TELL, STATE_ENDED] as Array<BolusState>;
+    for (var i = 0; i < screens.size(); i++) {
+        var b = new Bench();
+        b.toDelivering();
+        b.wait(29000);
+        b.press(:back);
+        b.press(:start);
+        if (screens[i] == STATE_NOT_SURE) {
+            b.wait(1000);
+        } else {
+            b.replyResult("A", screens[i] == STATE_ENDED ? "stopped" : "unknown", 200);
+        }
+        b.expectState(screens[i]);
+        b.press(:back);
+        Test.assert(!b.closed);
+        b.model.onSent({ "t" => "stop", "id" => "A" });
+        b.press(:back);
+        Test.assert(b.closed);
+    }
     return true;
 }
 
@@ -1131,7 +1232,7 @@ function longRunningWatchStillAsks(logger as Test.Logger) as Boolean {
     b.toSending();
     b.wait(15000);
     b.expectState(STATE_NOT_SURE);
-    b.expectCount("outcome", 2);
+    b.expectCount("outcome", 3);
 
     var crossing = new Bench();
     crossing.now = 2147483000;
@@ -1165,6 +1266,7 @@ function refusedGoesBackToTheCarbs(logger as Test.Logger) as Boolean {
     // A used offer may have given something, so that one doesn't invite another go.
     var used = new Bench();
     used.toSending();
+    used.model.onSent(used.last());
     used.model.onReply({ "t" => "result", "id" => "A", "s" => "refused", "why" => "used" });
     used.press(:back);
     Test.assert(used.closed);
