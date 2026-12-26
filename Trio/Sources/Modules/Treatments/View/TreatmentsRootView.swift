@@ -88,10 +88,7 @@ extension Treatments {
         private var bolusFieldAmount: Binding<Decimal> {
             Binding(
                 get: { state.amount },
-                set: { newAmount in
-                    let isOtherFieldFocused = focusedField != nil && focusedField != .bolus
-                    state.bolusFieldChanged(to: newAmount, isOtherFieldFocused: isOtherFieldFocused)
-                }
+                set: { state.bolusFieldChanged(to: $0) }
             )
         }
 
@@ -337,7 +334,7 @@ extension Treatments {
                                 }
                                 .disabled(
                                     !state.isDoseReady || state.insulinCalculated == 0 ||
-                                        state.amount == state.insulinCalculated
+                                        (state.amount == state.insulinCalculated && !state.userEditedBolus)
                                 )
                                 .buttonStyle(.bordered).padding(.trailing, -10)
                                 .accessibilityLabel(Text(
@@ -356,6 +353,7 @@ extension Treatments {
                                     placeholder: "0",
                                     textColor: colorScheme == .dark ? .white : .blue,
                                     maxLength: 5,
+                                    userWillEdit: { state.userTypedBolus() },
                                     numberFormatter: formatter,
                                     showArrows: true,
                                     previousTextField: { focusedField = previousField(from: .bolus) },
@@ -371,7 +369,7 @@ extension Treatments {
                                     }
                             }
 
-                            if let notice = state.bolusNotice {
+                            if let notice = state.notice {
                                 Text(notice.text)
                                     .font(.footnote)
                                     .foregroundStyle(.orange)
@@ -662,8 +660,10 @@ extension Treatments {
             // Note: when a pump bolus is in progress, the row is rendered by `bolusInProgressView`
             // (Home-style card), so this label's in-progress branch is intentionally absent.
 
-            if !state.externalInsulin, !hasFatOrProtein,
-               let label = QuickMeal.screenLabel(carbs: state.carbs, units: state.amount)
+            if !state.externalInsulin,
+               let label = QuickMeal.screenLabel(
+                   carbs: state.carbs, units: state.amount, hasFatOrProtein: hasFatOrProtein
+               )
             {
                 return Text(label)
             }

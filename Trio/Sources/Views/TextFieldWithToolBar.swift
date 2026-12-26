@@ -12,6 +12,8 @@ public struct TextFieldWithToolBar: View {
     var isDismissible: Bool
     var textFieldDidBeginEditing: (() -> Void)?
     var textDidChange: ((Decimal) -> Void)?
+    /// Called just before a change the user makes, even if the value stays the same. Never for changes made by Beta.
+    var userWillEdit: (() -> Void)?
     var numberFormatter: NumberFormatter
     var allowDecimalSeparator: Bool
     var showArrows: Bool
@@ -37,6 +39,7 @@ public struct TextFieldWithToolBar: View {
         isDismissible: Bool = true,
         textFieldDidBeginEditing: (() -> Void)? = nil,
         textDidChange: ((Decimal) -> Void)? = nil,
+        userWillEdit: (() -> Void)? = nil,
         numberFormatter: NumberFormatter,
         allowDecimalSeparator: Bool = true,
         showArrows: Bool = false,
@@ -56,6 +59,7 @@ public struct TextFieldWithToolBar: View {
         self.isDismissible = isDismissible
         self.textFieldDidBeginEditing = textFieldDidBeginEditing
         self.textDidChange = textDidChange
+        self.userWillEdit = userWillEdit
         self.numberFormatter = numberFormatter
         self.numberFormatter.numberStyle = .decimal
         self.allowDecimalSeparator = allowDecimalSeparator
@@ -67,9 +71,20 @@ public struct TextFieldWithToolBar: View {
         self.unitsTextColor = unitsTextColor
     }
 
+    /// Only the keyboard writes through this. Changes made by Beta set `localText` itself.
+    private var typedText: Binding<String> {
+        Binding(
+            get: { localText },
+            set: { newText in
+                if newText != localText { userWillEdit?() }
+                localText = newText
+            }
+        )
+    }
+
     public var body: some View {
         HStack {
-            TextField(placeholder, text: $localText)
+            TextField(placeholder, text: typedText)
                 .focused($isFocused)
                 .multilineTextAlignment(textAlignment)
                 .foregroundColor(textColor)
@@ -78,6 +93,7 @@ public struct TextFieldWithToolBar: View {
                     if isFocused {
                         ToolbarItemGroup(placement: .keyboard) {
                             Button(action: {
+                                userWillEdit?()
                                 localText = ""
                                 text = 0
                                 isZeroCleared = true // Mark as cleared to prevent showing "0"
