@@ -1,1 +1,3 @@
+# The app for the watch. Everything marked (:simulator), the pretend Beta and the tests, is left out.
 project.manifest = manifest.xml
+base.excludeAnnotations = simulator

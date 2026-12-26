@@ -1,6 +1,29 @@
 # Beta Bolus watch app
 
-A Connect IQ app for the Forerunner 955. **At this stage it is a link test only and cannot give insulin.** It asks Beta for its status over Bluetooth and shows how long the answer took.
+A Connect IQ app for the Forerunner 955. You choose the carbs, Beta on your phone works out a dose, and you confirm it on the watch. Beta then logs the carbs and gives the bolus.
+
+**It can give insulin. It has not been tested with insulin yet**, only in Garmin's simulator with a pretend Beta.
+
+## What it does
+
+The watch only asks. Beta makes every safety check, and can say no.
+
+1. **Open it.** It shows your glucose, or says why you can't dose right now.
+2. **Choose the carbs** with UP and DOWN, 5 g at a time. Hold to go faster. 0 g asks for a correction.
+3. **START** gets Beta's suggested dose. UP and DOWN change it. A dose of 0 logs the carbs only.
+4. **START** again, then **UP, then START** to give it. That screen cancels itself after 10 seconds.
+5. **Watch it go in.** BACK asks "Stop it?". Closing the app doesn't stop the dose.
+
+Only the buttons work. Touching the screen does nothing.
+
+A dose is sent once and never again by itself. If the watch can't tell what happened, it says **"Not sure"** and won't start another dose:
+
+| It says | What to do |
+|---|---|
+| Beta hasn't answered, or stopped answering | Check your phone. The watch keeps asking, and stays locked until Beta answers, even if you close the app |
+| Beta can't tell if it was given | Check your phone, then press START to say you have |
+
+"At least 1.8 of 4.2 U" means that more may have gone in.
 
 ## Build
 
@@ -8,9 +31,10 @@ You need:
 
 | What | Where `build.sh` looks | Override |
 |---|---|---|
-| Connect IQ SDK, with the `fr955` device files | `~/.local/share/connectiq/sdk` | `CIQ_SDK` |
+| Connect IQ SDK | `~/.local/share/connectiq/sdk` | `CIQ_SDK` |
 | Java | `~/.local/share/connectiq/jdk` | `CIQ_JAVA` |
 | Garmin developer key | `~/.config/connectiq/developer_key.der` | `CIQ_KEY` |
+| `fr955` device files and fonts, from Garmin's SDK Manager | `~/.Garmin/ConnectIQ` | `CIQ_DEVICES` (simulator only) |
 
 The key signs the app. Never commit it.
 
@@ -18,27 +42,46 @@ The key signs the app. Never commit it.
 Garmin/build.sh
 ```
 
-This makes `Garmin/BolusApp/bin/BolusApp.prg`.
+This makes `Garmin/BolusApp/bin/BolusApp.prg`. It fails if any test code got into the app.
 
 ## Install on the watch
 
 This is a private install; nothing goes to the Connect IQ store.
 
 1. Plug the watch into a computer over USB. A Mac needs an MTP app to see its files.
-2. Copy `BolusApp.prg` into `GARMIN/APPS` on the watch.
+2. Copy `BolusApp.prg` into `GARMIN/APPS` on the watch. Don't copy anything from `bin/simulator`.
 3. Unplug it. "Beta Bolus" is in the list you get by pressing START.
 
-The phone needs a Beta build that includes this app's support, with the watch added in Beta's Garmin settings.
+On the phone you need:
 
-## Link test
+- a Beta build that includes this app's support, with the watch added in Beta's Garmin settings
+- "Allow Bolusing with Shortcuts" turned on in Beta. Turning it off also turns off the watch app
+- Beta left running. iOS won't wake an app that was swiped away
 
-1. Open Beta once, then lock the phone. Don't swipe Beta away: iOS won't wake an app that was force-closed.
-2. On the watch, open Beta Bolus. It asks once by itself. Hold UP and choose yes to set the counts to zero, then close it.
-3. Leave the phone locked in a pocket for 2 hours.
-4. Ask 10 times, a few minutes apart. Opening the app counts as one ask; so does each press of START.
+## Test
 
-**Pass: the screen says "10/10 current".** That counts answers that came within 10 seconds and carried glucose no more than 10 minutes old. "Answered" underneath also includes answers with old or no glucose, so if it is higher than "current", the link worked but the glucose wasn't fresh.
+The tests run in Garmin's simulator, inside Docker because it needs a lot of libraries. Make the image once:
 
-Anything less than 10/10 current is a fail. Note both counts, the slowest reply and any message in red or orange. Counts are kept when the app closes.
+```
+docker build -t ciq-sim Garmin/test
+```
 
-Then check Beta's log for an app start during the 2 hours. If there isn't one, Beta stayed in memory the whole time, and the pass doesn't show that iOS can relaunch it for a watch message.
+| Command | What it does |
+|---|---|
+| `Garmin/build.sh test` | Runs the unit tests, then builds the app for the watch. Fails if any test does |
+| `Garmin/build.sh screens` | Takes a picture of every screen, into `Garmin/BolusApp/bin/simulator/screens` |
+
+Set `CIQ_IMAGE` if your image has another name.
+
+## Where things are
+
+| File in `BolusApp/source` | Job |
+|---|---|
+| `Model.mc` | Every decision: what each button and message does, and when time runs out |
+| `Words.mc` | Numbers and Beta's reasons as text |
+| `Screens.mc` | Draws the state the model is in |
+| `Input.mc` | The buttons |
+| `Link.mc` | Messages to and from Beta |
+| `FakeBeta.mc`, `Tests.mc` | Simulator only |
+
+The messages are listed in `docs/plans/2026-12-22-garmin-bolus-plan.md`. Beta's side is in `Trio/Sources/Services/WatchBolus`.

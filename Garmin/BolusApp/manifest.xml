@@ -7,7 +7,7 @@
         name="@Strings.AppName"
         entry="BolusApp"
         launcherIcon="@Drawables.LauncherIcon"
-        minApiLevel="3.4.0">
+        minApiLevel="4.2.1">
         <iq:products>
             <iq:product id="fr955"/>
         </iq:products>
