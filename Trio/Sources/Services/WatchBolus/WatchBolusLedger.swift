@@ -55,7 +55,7 @@ final class WatchBolusLedger: @unchecked Sendable {
     func claim(id: String, grams: Int, centiunits: Int) -> WatchBolus.Claim {
         lock.lock()
         defer { lock.unlock() }
-        guard var entries = load() else { return .notSaved }
+        guard var entries = load() else { return .unreadable }
         guard let index = entries.firstIndex(where: { $0.id == id }) else { return .notFound }
         guard entries[index].phase == .offered else { return .used }
         guard entries[index].grams == grams else { return .notFound }

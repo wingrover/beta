@@ -56,6 +56,7 @@ enum WatchBolus {
         let offeredAt: Date
         /// The suggested dose, then the confirmed dose once the offer is used.
         var centiunits: Int
+        /// The least that has been given. More may have gone in since the pump last reported.
         var doneCentiunits: Int
         var phase: Phase
         var reason: Reason?
@@ -67,7 +68,10 @@ enum WatchBolus {
         case expired
         case used
         case notFound
+        /// The offer's use couldn't be written down, so it is closed and nothing will be given.
         case notSaved
+        /// Past offers can't be read yet, so there is no telling whether this one has already been used.
+        case unreadable
     }
 }
 
@@ -154,6 +158,7 @@ extension WatchBolus {
     }
 
     /// `nil` for an offer that hasn't been used: it has no result, and could still be used.
+    /// `done` is the least that was given, not an exact amount, unless the dose was delivered in full.
     static func resultReply(_ entry: Entry) -> [String: Any]? {
         guard entry.phase != .offered else { return nil }
         var reply: [String: Any] = [

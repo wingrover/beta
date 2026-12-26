@@ -20,10 +20,13 @@ struct WatchBolusStatus {
 /// The pump's answer to a dose. `refused` only if it is certain that nothing was sent.
 enum WatchBolusEnact { case accepted, refused, unknown }
 
+/// Beta's suggested dose, or why it couldn't work one out. A real suggestion of 0 is `units(0)`.
+enum WatchBolusSuggestion { case units(Decimal), none(WatchBolus.Reason) }
+
 /// Everything the service needs from the rest of Beta, so that the rules can be tested without a pump.
 struct WatchBolusActions {
     var status: () async -> WatchBolusStatus
-    var suggest: (_ grams: Int) async -> Decimal
+    var suggest: (_ grams: Int) async -> WatchBolusSuggestion
     /// The safety checks on a dose. `nil` means it passed.
     var check: (_ units: Decimal) async -> WatchBolus.Reason?
     var saveCarbs: (_ grams: Int) async throws -> Void
@@ -38,8 +41,8 @@ struct WatchBolusActions {
 /// protected by two things that happen together, with no `await` between them: the ledger uses up the offer, and
 /// `dose` is set. While `dose` is set, no other dose or offer gets through.
 actor WatchBolusService {
-    /// iOS can freeze Beta at any `await` and wake it minutes later. A dose held up for longer than this isn't given.
-    private static let timeToGive: TimeInterval = 25
+    /// iOS can freeze Beta at any `await` and wake it minutes later. An offer or dose held up this long is dropped.
+    private static let timeLimit: TimeInterval = 25
     private static let maxGlucoseAge: TimeInterval = 10 * 60
     /// Clocks differ a little, so a reading can seem to come from slightly in the future.
     private static let maxGlucoseLead: TimeInterval = 60
@@ -91,14 +94,21 @@ actor WatchBolusService {
     }
 
     private func offer(grams: Int) async -> [String: Any] {
+        let startedAt = now()
         let dosesBefore = dosesStarted
         let status = await actions.status()
         if let reason = reasonNotToOffer(status, dosesBefore: dosesBefore) { return WatchBolus.noReply(reason) }
         guard let step = status.stepCentiunits else { return WatchBolus.noReply(.noData) }
         guard Decimal(grams) <= status.maxCarbs else { return WatchBolus.noReply(.maxCarbs) }
 
-        let suggestion = await actions.suggest(grams)
+        let suggestion: Decimal
+        switch await actions.suggest(grams) {
+        case let .units(units): suggestion = units
+        case let .none(reason): return WatchBolus.noReply(reason)
+        }
 
+        // If Beta was held up, the figures behind the suggestion are old.
+        guard isInTime(since: startedAt) else { return WatchBolus.noReply(.noData) }
         // Again, because time has passed: a dose may have started, or the glucose grown old.
         if let reason = reasonNotToOffer(status, dosesBefore: dosesBefore) { return WatchBolus.noReply(reason) }
         // Not cut to the user's limits: they can lower it on the watch, and `give` checks the dose they confirm.
@@ -133,10 +143,13 @@ actor WatchBolusService {
 
         switch ledger.claim(id: id, grams: grams, centiunits: centiunits) {
         case .claimed: break
-        case .used: return currentState(id: id)
-        case .notFound: return WatchBolus.notFoundReply(id: id)
-        case .expired: return refusal(id: id, grams: grams, centiunits: centiunits, reason: .expired)
-        case .notSaved: return refusal(id: id, grams: grams, centiunits: centiunits, reason: .saveFailed)
+        // The ledger has recorded what became of it, including why it was refused.
+        case .expired,
+             .notSaved,
+             .used: return currentState(id: id)
+        // "Not found" makes the watch say "Not sure". An unreadable ledger may hold a dose already given for this offer.
+        case .notFound,
+             .unreadable: return WatchBolus.notFoundReply(id: id)
         }
 
         // The offer is used up. There must be no `await` between the claim and setting `dose`.
@@ -158,9 +171,13 @@ actor WatchBolusService {
         }
         dose?.step = step
         let units = Decimal(centiunits) / 100
+        // `check` covers this too. A second guard, because this is the limit that matters most.
+        guard units <= status.maxBolus.withoutNoise else { return endDose(.refused, reason: .maxBolus) }
         // Not for a dose of 0: any recent bolus at all would fail it, and there is no insulin to check.
         if centiunits > 0, let reason = await actions.check(units) { return endDose(.refused, reason: reason) }
         guard isInTime(since: startedAt) else { return endDose(.refused, reason: .expired) }
+        // Again, because the glucose may have passed its age limit during the checks.
+        if let reason = reasonNotToDose(status) { return endDose(.refused, reason: reason) }
 
         // 2. The carbs.
         if grams > 0 {
@@ -191,7 +208,7 @@ actor WatchBolusService {
     /// Also `false` if the clock was set back, because then there is no telling how long it has been.
     private func isInTime(since start: Date) -> Bool {
         let elapsed = now().timeIntervalSince(start)
-        return elapsed >= 0 && elapsed < Self.timeToGive
+        return elapsed >= 0 && elapsed < Self.timeLimit
     }
 
     // MARK: - Following a dose
@@ -210,10 +227,12 @@ actor WatchBolusService {
                 current.hasGoneQuiet = false
             }
             current.fraction = fraction
+            current.fractionDate = now()
         } else {
             // An idle pump reports nil too, so it only means "ended" once there has been some progress.
             guard current.fraction != nil else { return }
             current.hasGoneQuiet = true
+            current.wasRecentWhenQuiet = current.hasRecentProgress(at: now())
         }
         dose = current
 
@@ -229,9 +248,8 @@ actor WatchBolusService {
         if dose.isComplete {
             endDose(.delivered)
         } else if dose.hasGoneQuiet, !dose.isStopping {
-            // Quiet without ever getting past 0, or after a failed stop, doesn't show how much went in.
-            let isCertain = (dose.fraction ?? 0) > 0 && !dose.stopFailed
-            endDose(isCertain ? .endedEarly : .unknown)
+            // After a failed stop Beta stops following the pump, which may well carry on.
+            endDose(dose.wasRecentWhenQuiet && !dose.stopFailed ? .endedEarly : .unknown)
         }
     }
 
@@ -244,13 +262,14 @@ actor WatchBolusService {
         let didStop = await actions.cancel()
 
         // It may have finished by itself meanwhile, and another may even have started.
-        guard dose?.id == id else { return currentState(id: id) }
+        guard let latest = dose, latest.id == id else { return currentState(id: id) }
         dose?.isStopping = false
         if didStop {
-            endDose(.stopped)
+            endDose(latest.hasRecentProgress(at: now()) ? .stopped : .unknown)
         } else {
-            settleIfOver()
+            // First, because progress may already have gone quiet as a result of the failed stop.
             dose?.stopFailed = true
+            settleIfOver()
         }
         return currentState(id: id)
     }
@@ -282,14 +301,6 @@ actor WatchBolusService {
         if let dose, dose.id == id, entry.phase == .delivering { entry.doneCentiunits = dose.done }
         return WatchBolus.resultReply(entry) ?? WatchBolus.notFoundReply(id: id)
     }
-
-    /// For a claim the ledger turned down, when it may have no record to report.
-    private func refusal(id: String, grams: Int, centiunits: Int, reason: WatchBolus.Reason) -> [String: Any] {
-        let entry = WatchBolus.Entry(
-            id: id, grams: grams, offeredAt: now(), centiunits: centiunits, doneCentiunits: 0, phase: .refused, reason: reason
-        )
-        return WatchBolus.resultReply(entry) ?? WatchBolus.notFoundReply(id: id)
-    }
 }
 
 /// The dose under way, held in memory. The ledger on disk only hears when it starts and ends.
@@ -308,15 +319,26 @@ private struct Dose {
     var stage = Stage.preparing
     /// The latest progress, from 0 to 1. `nil` until there is some.
     var fraction: Decimal?
+    /// When `fraction` arrived.
+    var fractionDate: Date?
     /// Progress was seen, and then the pump stopped reporting it.
     var hasGoneQuiet = false
+    var wasRecentWhenQuiet = false
     var isStopping = false
     var stopFailed = false
 
     /// Just under 1 counts, because progress comes from a `Double`. The gap is far smaller than any pump's step.
     var isComplete: Bool { (fraction ?? 0) >= Decimal(string: "0.9999")! }
 
-    /// Hundredths of a unit given so far, rounded down to the pump's step.
+    /// Whether the latest progress is new enough to say how much went in. If it is old, never got past 0, or the clock
+    /// was set back, far more may have been given than it shows.
+    func hasRecentProgress(at date: Date) -> Bool {
+        guard let fraction, let fractionDate, fraction > 0 else { return false }
+        let age = date.timeIntervalSince(fractionDate)
+        return age >= 0 && age <= 10
+    }
+
+    /// The least that has been given, in hundredths of a unit, rounded down to the pump's step.
     var done: Int {
         if isComplete { return centiunits }
         return max(0, (Decimal(centiunits) * (fraction ?? 0)).flooredTo(step: step))
