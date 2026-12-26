@@ -24,6 +24,7 @@ files=(
     Services/WatchBolus/WatchBolusMessage.swift
     Services/WatchBolus/WatchBolusLedger.swift
     Services/WatchBolus/WatchBolusService.swift
+    Services/BolusSafety/BolusOffer.swift
 )
 for name in $(names algorithmModels); do files+=("Models/$name.swift"); done
 for name in $(names algorithmHelpers); do files+=("Helpers/$name.swift"); done
@@ -36,7 +37,8 @@ sed -i '/^extension CarbWidgetLogger {$/,/^}$/d' "$stage/Sources/Shortcuts/CarbW
 cp "$repo/LinuxTests/LinuxShims.swift" "$stage/Sources/"
 cp "$repo/LinuxTests/Package.swift" "$stage/"
 cp -r "$repo/TrioTests/OpenAPSSwiftTests" "$repo/TrioTests/CarbWidgetTests.swift" \
-    "$repo/TrioTests/WatchBolusTests.swift" "$stage/Tests/"
+    "$repo/TrioTests/WatchBolusTests.swift" \
+    "$repo/TrioTests/BolusOfferTests.swift" "$stage/Tests/"
 
 docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp -v "$stage:/work" -w /work \
     swift:6.2 swift test "$@"
