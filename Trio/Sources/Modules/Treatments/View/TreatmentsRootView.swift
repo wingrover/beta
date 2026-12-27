@@ -28,6 +28,11 @@ extension Treatments {
         private enum Config {
             static let dividerHeight: CGFloat = 2
             static let spacing: CGFloat = 3
+
+            // Small enough that the whole screen shows above the keypad.
+            static let rowHeight: CGFloat = 38
+            static let rowInsets = EdgeInsets(top: 3, leading: 16, bottom: 3, trailing: 16)
+            static let sectionGap: CGFloat = 8
         }
 
         @Environment(\.colorScheme) var colorScheme
@@ -191,14 +196,139 @@ extension Treatments {
             }
         }
 
+        /// Current glucose and trend, then the insulin and carbs still active at the last loop.
+        private var statusBar: some View {
+            // Redrawn as time passes, so figures that have gone old don't keep looking current.
+            TimelineView(.periodic(from: .now, by: 30)) { context in
+                let isLoopOld = state.determination.isEmpty ||
+                    context.date.timeIntervalSince(state.lastLoopDate ?? .distantPast) > BolusOffer.maxLoopAge
+
+                HStack {
+                    glucoseAndTrend(now: context.date)
+                    Spacer()
+                    activeAmount("IOB", state.iob, unit: String(localized: "U", comment: "Insulin unit"), isOld: isLoopOld)
+                    Spacer()
+                    activeAmount(
+                        "COB",
+                        Decimal(state.cob),
+                        unit: String(localized: "g", comment: "Units for carbs"),
+                        isOld: isLoopOld
+                    )
+                }
+                .lineLimit(1)
+                .minimumScaleFactor(0.7)
+            }
+        }
+
+        @ViewBuilder private func glucoseAndTrend(now: Date) -> some View {
+            if let latest = state.latestGlucose, let date = latest.date {
+                let glucose = Int(latest.glucose)
+                let isFresh = QuickMeal.isGlucoseFresh(date, now: now)
+
+                HStack(spacing: 6) {
+                    Text(state.units == .mgdL ? glucose.description : glucose.formattedAsMmolL)
+                        .font(.title2.bold())
+                        .foregroundStyle(isFresh ? glucoseColor(Decimal(glucose)) : .secondary)
+                    if isFresh {
+                        Text(latest.directionEnum?.symbol ?? "").font(.title3.bold())
+                    } else {
+                        Text("\(max(0, Int(now.timeIntervalSince(date) / 60))) min ago").font(.footnote).foregroundStyle(.orange)
+                    }
+                }
+                .accessibilityElement(children: .combine)
+            } else {
+                Text("--").font(.title2.bold()).foregroundStyle(.secondary)
+            }
+        }
+
+        /// The same colours as the glucose on the home screen.
+        private func glucoseColor(_ glucose: Decimal) -> Color {
+            guard glucose <= state.lowGlucose || glucose >= state.highGlucose else { return .primary }
+            let isDynamic = state.glucoseColorScheme == .dynamicColor
+            return Trio.getDynamicGlucoseColor(
+                glucoseValue: glucose,
+                highGlucoseColorValue: isDynamic ? 220 : state.highGlucose,
+                lowGlucoseColorValue: isDynamic ? 55 : state.lowGlucose,
+                targetGlucose: state.currentBGTarget,
+                glucoseColorScheme: state.glucoseColorScheme
+            )
+        }
+
+        /// Shows "--" when the last loop is missing or too old for the figure to be trusted.
+        private func activeAmount(_ name: LocalizedStringKey, _ amount: Decimal, unit: String, isOld: Bool) -> some View {
+            HStack(spacing: 4) {
+                Text(name).font(.footnote).foregroundStyle(.secondary)
+                Text(isOld ? "--" : amount.formatted(.number.precision(.fractionLength(0 ... 2))) + " " + unit)
+                    .fontWeight(.semibold)
+            }
+            .accessibilityElement(children: .combine)
+        }
+
+        private var noteAndTime: some View {
+            HStack {
+                Image(systemName: "square.and.pencil")
+                TextFieldWithToolBarString(
+                    text: $state.note,
+                    placeholder: String(localized: "Note..."),
+                    maxLength: 25
+                )
+
+                Image(systemName: "clock")
+                if !pushed {
+                    Button {
+                        pushed = true
+                    } label: { Text("Now") }.buttonStyle(.borderless).foregroundColor(.secondary)
+                } else {
+                    Button { state.date = state.date.addingTimeInterval(-15.minutes.timeInterval) }
+                    label: { Image(systemName: "minus.circle") }.tint(.blue).buttonStyle(.borderless)
+                        .accessibilityLabel(Text("15 minutes earlier"))
+
+                    DatePicker(
+                        "Time",
+                        selection: $state.date,
+                        displayedComponents: [.hourAndMinute]
+                    ).controlSize(.mini)
+                        .labelsHidden()
+                    Button {
+                        state.date = state.date.addingTimeInterval(15.minutes.timeInterval)
+                    }
+                    label: { Image(systemName: "plus.circle") }.tint(.blue).buttonStyle(.borderless)
+                        .accessibilityLabel(Text("15 minutes later"))
+                }
+            }
+        }
+
+        /// The bolus field already shows Beta's dose while it follows it, so the dose is only repeated when they differ.
+        private var showsRecommendation: Bool {
+            state.amount != state.insulinCalculated || state.userEditedBolus
+        }
+
+        private var recommendationButton: some View {
+            Button {
+                state.useRecommendation()
+            } label: {
+                Text("Use \(formatter.string(from: Double(state.insulinCalculated) as NSNumber) ?? "") U")
+            }
+            .disabled(!state.isDoseReady || state.insulinCalculated == 0)
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+            .accessibilityLabel(Text(
+                "Use recommended bolus, "
+                    + (formatter.string(from: Double(state.insulinCalculated) as NSNumber) ?? "")
+                    + " " + String(localized: "units", comment: "Insulin units, spoken")
+            ))
+            .accessibilityHint(Text("Copies the recommended amount into the bolus field"))
+        }
+
         var body: some View {
             ZStack(alignment: .center) {
                 VStack {
                     List {
                         Section {
-                            ForecastChart(state: state)
-                                .padding(.vertical)
-                        }.listRowBackground(Color.chart)
+                            statusBar
+                        }
+                        .listRowInsets(Config.rowInsets)
+                        .listRowBackground(Color.chart)
 
                         Section {
                             carbsTextField()
@@ -225,49 +355,9 @@ extension Treatments {
                                 }
                             }
 
-                            // Time
-                            HStack {
-                                // Semi-hacky workaround to make sure the List renders the horizontal divider properly between the `Time` and `Note` rows within the Section
-                                HStack {
-                                    Text("")
-                                    Image(systemName: "clock").padding(.leading, -7)
-                                }
-
-                                Spacer()
-                                if !pushed {
-                                    Button {
-                                        pushed = true
-                                    } label: { Text("Now") }.buttonStyle(.borderless).foregroundColor(.secondary)
-                                        .padding(.trailing, 5)
-                                } else {
-                                    Button { state.date = state.date.addingTimeInterval(-15.minutes.timeInterval) }
-                                    label: { Image(systemName: "minus.circle") }.tint(.blue).buttonStyle(.borderless)
-                                        .accessibilityLabel(Text("15 minutes earlier"))
-
-                                    DatePicker(
-                                        "Time",
-                                        selection: $state.date,
-                                        displayedComponents: [.hourAndMinute]
-                                    ).controlSize(.mini)
-                                        .labelsHidden()
-                                    Button {
-                                        state.date = state.date.addingTimeInterval(15.minutes.timeInterval)
-                                    }
-                                    label: { Image(systemName: "plus.circle") }.tint(.blue).buttonStyle(.borderless)
-                                        .accessibilityLabel(Text("15 minutes later"))
-                                }
-                            }
-
-                            // Notes
-                            HStack {
-                                Image(systemName: "square.and.pencil")
-                                TextFieldWithToolBarString(
-                                    text: $state.note,
-                                    placeholder: String(localized: "Note..."),
-                                    maxLength: 25
-                                )
-                            }
+                            noteAndTime
                         }
+                        .listRowInsets(Config.rowInsets)
                         .listRowBackground(Color.chart)
                         .disabled(state.isSubmitting)
 
@@ -302,51 +392,18 @@ extension Treatments {
                             }
 
                             HStack {
-                                HStack {
-                                    Text("Recommendation")
-                                    Button(action: {
-                                        state.showInfo.toggle()
-                                    }, label: {
-                                        Image(systemName: "info.circle")
-                                    })
-                                        .foregroundStyle(.blue)
-                                        .buttonStyle(PlainButtonStyle())
-                                        .accessibilityLabel(Text("About the recommendation"))
-                                }
-                                Spacer()
-                                Button {
-                                    state.useRecommendation()
-                                } label: {
-                                    HStack {
-                                        Text(
-                                            formatter
-                                                .string(from: Double(state.insulinCalculated) as NSNumber) ?? ""
-                                        )
-
-                                        Text(
-                                            String(
-                                                localized:
-                                                " U",
-                                                comment: "Unit in number of units delivered (keep the space character!)"
-                                            )
-                                        ).foregroundColor(.secondary)
-                                    }
-                                }
-                                .disabled(
-                                    !state.isDoseReady || state.insulinCalculated == 0 ||
-                                        (state.amount == state.insulinCalculated && !state.userEditedBolus)
-                                )
-                                .buttonStyle(.bordered).padding(.trailing, -10)
-                                .accessibilityLabel(Text(
-                                    "Use recommended bolus, "
-                                        + (formatter.string(from: Double(state.insulinCalculated) as NSNumber) ?? "")
-                                        + " " + String(localized: "units", comment: "Insulin units, spoken")
-                                ))
-                                .accessibilityHint(Text("Copies the recommended amount into the bolus field"))
-                            }
-
-                            HStack {
                                 Text("Bolus")
+                                Button(action: {
+                                    state.showInfo.toggle()
+                                }, label: {
+                                    Image(systemName: "info.circle")
+                                })
+                                    .foregroundStyle(.blue)
+                                    .buttonStyle(PlainButtonStyle())
+                                    .accessibilityLabel(Text("About the recommendation"))
+
+                                if showsRecommendation { recommendationButton }
+
                                 Spacer()
                                 TextFieldWithToolBar(
                                     text: bolusFieldAmount,
@@ -380,13 +437,23 @@ extension Treatments {
                                 Spacer()
                                 Toggle("", isOn: $state.externalInsulin).toggleStyle(CheckboxToggleStyle())
                             }
+
+                            if !bolusWarning.warningMessage.isEmpty {
+                                Text(bolusWarning.warningMessage)
+                                    .font(.subheadline)
+                                    .foregroundStyle(bolusWarning.color)
+                                    .frame(maxWidth: .infinity, alignment: .center)
+                            }
                         }
+                        .listRowInsets(Config.rowInsets)
                         .listRowBackground(Color.chart)
                         .disabled(state.isSubmitting)
 
                         treatmentButton
                     }
-                    .listSectionSpacing(sectionSpacing)
+                    .listSectionSpacing(Config.sectionGap)
+                    .contentMargins(.vertical, Config.sectionGap, for: .scrollContent)
+                    .environment(\.defaultMinListRowHeight, Config.rowHeight)
                 }
                 .blur(radius: state.isAwaitingDeterminationResult ? 5 : 0)
 
@@ -531,6 +598,7 @@ extension Treatments {
                         .frame(height: 35)
                     }
                     .disabled(disableTaskButton)
+                    .listRowInsets(Config.rowInsets)
                     .listRowBackground(treatmentButtonBackground)
                     .shadow(radius: 3)
                     .clipShape(RoundedRectangle(cornerRadius: 8))
@@ -548,15 +616,6 @@ extension Treatments {
                             }
                         ]
                     )
-                }
-            } header: {
-                if !bolusWarning.warningMessage.isEmpty {
-                    Text(bolusWarning.warningMessage)
-                        .textCase(nil)
-                        .font(.subheadline)
-                        .foregroundColor(bolusWarning.color)
-                        .frame(maxWidth: .infinity, alignment: .center)
-                        .padding(.top, -22)
                 }
             }
         }
