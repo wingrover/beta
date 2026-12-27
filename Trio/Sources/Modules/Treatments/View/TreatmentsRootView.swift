@@ -133,6 +133,7 @@ extension Treatments {
                 state.userTypedBolus()
                 state.bolusFieldChanged(to: newValue)
             }
+            AccessibilityNotification.Announcement(displayText(of: field)).post()
         }
 
         private func entry(_ name: LocalizedStringKey, _ field: EntryField, unit: String) -> some View {
@@ -186,7 +187,9 @@ extension Treatments {
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel(Text("Bolus"))
-                .accessibilityValue(Text(displayText(of: .bolus)))
+                .accessibilityValue(
+                    Text(displayText(of: .bolus) + " " + String(localized: "units", comment: "Insulin units, spoken"))
+                )
                 .accessibilityAddTraits(activeField == .bolus ? .isSelected : [])
             }
             .onChange(of: state.amount) {
@@ -200,6 +203,20 @@ extension Treatments {
 
         private var keypad: some View {
             VStack(spacing: 6) {
+                // Never in the list above: there they could be scrolled out of sight with Enter still live.
+                if let notice = state.notice {
+                    Text(notice.text)
+                        .font(.footnote)
+                        .foregroundStyle(.orange)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                if !bolusWarning.warningMessage.isEmpty {
+                    Text(bolusWarning.warningMessage)
+                        .font(.subheadline.bold())
+                        .foregroundStyle(bolusWarning.color)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+
                 ForEach([[1, 2, 3], [4, 5, 6], [7, 8, 9]], id: \.self) { row in
                     HStack(spacing: 6) {
                         ForEach(row, id: \.self) { digit in
@@ -270,6 +287,8 @@ extension Treatments {
                     Text(state.units == .mgdL ? glucose.description : glucose.formattedAsMmolL)
                         .font(.title2.bold())
                         .foregroundStyle(isFresh ? glucoseColor(Decimal(glucose)) : .secondary)
+                        .accessibilityLabel(Text("Glucose"))
+                        .accessibilityValue(Text(state.units == .mgdL ? glucose.description : glucose.formattedAsMmolL))
                     if isFresh {
                         Text(latest.directionEnum?.symbol ?? "").font(.title3.bold())
                     } else {
@@ -278,7 +297,7 @@ extension Treatments {
                 }
                 .accessibilityElement(children: .combine)
             } else {
-                Text("--").font(.title2.bold()).foregroundStyle(.secondary)
+                Text("--").font(.title2.bold()).foregroundStyle(.secondary).accessibilityLabel(Text("No glucose"))
             }
         }
 
@@ -439,23 +458,10 @@ extension Treatments {
 
                             bolusEntry
 
-                            if let notice = state.notice {
-                                Text(notice.text)
-                                    .font(.footnote)
-                                    .foregroundStyle(.orange)
-                            }
-
                             HStack {
                                 Text("External Insulin")
                                 Spacer()
                                 Toggle("", isOn: $state.externalInsulin).toggleStyle(CheckboxToggleStyle())
-                            }
-
-                            if !bolusWarning.warningMessage.isEmpty {
-                                Text(bolusWarning.warningMessage)
-                                    .font(.subheadline)
-                                    .foregroundStyle(bolusWarning.color)
-                                    .frame(maxWidth: .infinity, alignment: .center)
                             }
                         }
                         .listRowInsets(Config.rowInsets)
@@ -716,7 +722,9 @@ extension Treatments {
             let hasInsulin = state.amount > 0
             let hasCarbs = state.carbs > 0
             let hasFatOrProtein = state.fat > 0 || state.protein > 0
-            let bolusString = state.externalInsulin ? String(localized: "External Insulin") : String(localized: "Enact Bolus")
+            let bolusString = state
+                .externalInsulin ? String(localized: "External Insulin \(state.amount.formatted()) U") :
+                String(localized: "Enact Bolus")
 
             // Note: when a pump bolus is in progress, the row is rendered by `bolusInProgressView`
             // (Home-style card), so this label's in-progress branch is intentionally absent.
@@ -737,7 +745,7 @@ extension Treatments {
             case (true, false, true):
                 return Text("Log FPU and \(bolusString)")
             case (true, false, false):
-                return Text(state.externalInsulin ? String(localized: "Log External Insulin") : String(localized: "Enact Bolus"))
+                return Text(state.externalInsulin ? String(localized: "Log External Insulin \(state.amount.formatted()) U") : String(localized: "Enact Bolus"))
             case (false, true, true):
                 return Text("Log Meal")
             case (false, true, false):

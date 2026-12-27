@@ -549,15 +549,14 @@ private func ago(_ seconds: TimeInterval) -> Date { now.addingTimeInterval(-seco
     @Suite("Meal screen: layout", .serialized) @MainActor struct MealScreenLayoutTests {
         @Test("Everything fits above the keypad", arguments: ["meal", "full", "old"]) func fits(kind: String) async throws {
             let stack = try await CoreDataStack.createForTests()
-            let context = stack.newTaskContext()
+            let context = stack.persistentContainer.viewContext
             let date = kind == "old" ? Date().addingTimeInterval(-22 * 60) : Date()
-            let (glucose, determination) = await context.perform {
-                let glucose = GlucoseStored(context: context)
-                glucose.glucose = 140
-                glucose.date = date
-                glucose.direction = "FortyFiveUp"
-                return (glucose, OrefDetermination(context: context))
-            }
+            let glucose = GlucoseStored(context: context)
+            glucose.glucose = 140
+            glucose.date = date
+            glucose.direction = "FortyFiveUp"
+            let determination = OrefDetermination(context: context)
+            defer { withExtendedLifetime(stack) {} }
 
             let state = Treatments.StateModel()
             // Keeps the screen from connecting itself to the app's own storage and pump.
@@ -575,7 +574,16 @@ private func ago(_ seconds: TimeInterval) -> Date { now.addingTimeInterval(-seco
             state.useFPUconversion = true
             state.carbs = 40
             state.insulinCalculated = 4
-            state.amount = kind == "old" ? 0 : 4
+            state.amount = 4
+            state.latestGlucoseDate = date
+            let beta = FakeBeta()
+            beta.clock = Date()
+            beta.loopDate = Date()
+            beta.connect(to: state)
+            state.fillInFollowedBolus()
+            // Old glucose must leave the bolus empty, with a line saying why.
+            #expect(state.amount == (kind == "old" ? 0 : 4))
+            #expect((state.notice == .oldGlucose) == (kind == "old"))
             if kind == "full" {
                 state.fattyMeals = true
                 state.sweetMeals = true
@@ -592,9 +600,11 @@ private func ago(_ seconds: TimeInterval) -> Date { now.addingTimeInterval(-seco
             }.environment(AppState()))
             window.rootViewController = host
             window.isHidden = false
-            // An iPhone 14 has 763 points between its safe areas. The simulator's phone may have more.
+            // An iPhone 14 is 390 wide with 763 points between its safe areas, and the sheet's top edge takes about 20.
+            // The simulator's phone may be bigger.
             let usable = window.bounds.height - window.safeAreaInsets.top - window.safeAreaInsets.bottom
-            host.additionalSafeAreaInsets.bottom = max(0, usable - 763)
+            host.additionalSafeAreaInsets.bottom = max(0, usable - 743)
+            host.additionalSafeAreaInsets.left = max(0, window.bounds.width - 390)
             defer { window.isHidden = true }
             try await Task.sleep(for: .seconds(1))
             window.layoutIfNeeded()

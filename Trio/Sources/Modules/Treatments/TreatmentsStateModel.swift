@@ -388,8 +388,10 @@ extension Treatments {
             // The loop reports its figures before it counts as finished, so the first dose after a gap needs another look.
             apsManager.lastLoopDateSubject
                 .receive(on: DispatchQueue.main)
-                .sink { [weak self] _ in
-                    guard let self, self.ageNotice == .oldLoop else { return }
+                .sink { [weak self] loopDate in
+                    guard let self else { return }
+                    self.lastLoopDate = loopDate
+                    guard self.ageNotice == .oldLoop else { return }
                     self.recalculateDose()
                 }
                 .store(in: &lifetime)
