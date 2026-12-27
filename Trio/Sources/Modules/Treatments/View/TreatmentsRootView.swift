@@ -480,8 +480,6 @@ extension Treatments {
                     CustomProgressView(text: progressText.displayName)
                 }
             }
-            .padding(.top)
-            .ignoresSafeArea(edges: .top)
             // The note's keyboard slides over the keypad instead of pushing it up.
             .ignoresSafeArea(.keyboard, edges: .bottom)
             .scrollContentBackground(.hidden).background(appState.trioBackgroundColor(for: colorScheme))

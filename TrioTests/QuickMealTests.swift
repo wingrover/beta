@@ -617,15 +617,25 @@ private func ago(_ seconds: TimeInterval) -> Date { now.addingTimeInterval(-seco
             try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
             try? picture.write(to: folder.appendingPathComponent("meal-screen-\(kind).png"))
 
-            let list = try #require(firstList(in: window))
+            let list = try #require(first(UICollectionView.self, in: window))
             let room = list.bounds.height - list.adjustedContentInset.top - list.adjustedContentInset.bottom
             #expect(list.contentSize.height > 100)
             #expect(list.contentSize.height <= room, "\(list.contentSize.height) points of rows in \(room)")
+
+            // The rows must also be in the open, not under the title bar or the keypad.
+            let titleBar = try #require(first(UINavigationBar.self, in: window))
+            let rows = list.visibleCells.map { $0.convert($0.bounds, to: window) }
+            let top = try #require(rows.map(\.minY).min())
+            let bottom = try #require(rows.map(\.maxY).max())
+            let titleBottom = titleBar.convert(titleBar.bounds, to: window).maxY
+            #expect(rows.count >= 6)
+            #expect(top >= titleBottom, "The first row starts at \(top), under the title bar that ends at \(titleBottom)")
+            #expect(bottom <= list.convert(list.bounds, to: window).maxY)
         }
 
-        private func firstList(in view: UIView) -> UICollectionView? {
-            if let list = view as? UICollectionView { return list }
-            return view.subviews.lazy.compactMap { firstList(in: $0) }.first
+        private func first<V: UIView>(_: V.Type, in view: UIView) -> V? {
+            if let match = view as? V { return match }
+            return view.subviews.lazy.compactMap { first(V.self, in: $0) }.first
         }
     }
 #endif
