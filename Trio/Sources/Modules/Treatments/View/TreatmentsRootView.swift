@@ -6,21 +6,23 @@ import Swinject
 
 extension Treatments {
     struct RootView: BaseView {
-        enum FocusedField {
+        enum EntryField {
             case carbs
             case fat
             case protein
             case bolus
         }
 
-        @FocusState private var focusedField: FocusedField?
+        /// The field the keypad types into.
+        @State private var activeField: EntryField = .carbs
+        /// What has been typed into that field, such as "2." or "2.0". Nil until the first key.
+        @State private var typedText: String?
 
         let resolver: Resolver
 
         @State var state = StateModel()
 
         @State private var showPresetSheet = false
-        @State private var autofocus: Bool = true
         @State private var calculatorDetent = PresentationDetent.large
         @State private var pushed: Bool = false
         @State private var showFatProteinOrderBanner = false
@@ -33,6 +35,7 @@ extension Treatments {
             static let rowHeight: CGFloat = 38
             static let rowInsets = EdgeInsets(top: 3, leading: 16, bottom: 3, trailing: 16)
             static let sectionGap: CGFloat = 8
+            static var keyHeight: CGFloat { UIScreen.main.bounds.height < 750 ? 42 : 54 }
         }
 
         @Environment(\.colorScheme) var colorScheme
@@ -63,14 +66,6 @@ extension Treatments {
             return formatter
         }
 
-        private var mealFormatter: NumberFormatter {
-            let formatter = NumberFormatter()
-            formatter.numberStyle = .decimal
-            formatter.maximumIntegerDigits = 3
-            formatter.maximumFractionDigits = 0
-            return formatter
-        }
-
         private var gluoseFormatter: NumberFormatter {
             let formatter = NumberFormatter()
             formatter.numberStyle = .decimal
@@ -90,110 +85,156 @@ extension Treatments {
             } else { return 0 }
         }
 
-        private var bolusFieldAmount: Binding<Decimal> {
-            Binding(
-                get: { state.amount },
-                set: { state.bolusFieldChanged(to: $0) }
+        // MARK: - Fields and keypad
+
+        private func value(of field: EntryField) -> Decimal {
+            switch field {
+            case .carbs: return state.carbs
+            case .fat: return state.fat
+            case .protein: return state.protein
+            case .bolus: return state.amount
+            }
+        }
+
+        /// Always the amount that will be used. The typed text is shown only while it means the same amount.
+        private func displayText(of field: EntryField) -> String {
+            let amount = value(of: field)
+            if field == activeField, let typedText, !typedText.isEmpty, Keypad.value(of: typedText) == amount {
+                return typedText.replacingOccurrences(of: ".", with: decimalSeparator)
+            }
+            return amount.formatted()
+        }
+
+        private var decimalSeparator: String { Locale.current.decimalSeparator ?? "." }
+
+        private func select(_ field: EntryField) {
+            // Puts the note's keyboard away, which otherwise covers the keypad.
+            UIApplication.shared.endEditing()
+            activeField = field
+            typedText = nil
+        }
+
+        private func press(_ key: Keypad.Key) {
+            guard !state.isSubmitting else { return }
+
+            let field = activeField
+            let current = Keypad.startingText(
+                typed: typedText, value: value(of: field), isOwnEntry: field != .bolus || state.userEditedBolus
             )
+            guard let text = Keypad.press(key, after: current, in: field == .bolus ? .units : .grams) else { return }
+
+            typedText = text
+            let newValue = Keypad.value(of: text)
+            switch field {
+            case .carbs: state.carbs = newValue
+            case .fat: state.fat = newValue
+            case .protein: state.protein = newValue
+            case .bolus:
+                state.userTypedBolus()
+                state.bolusFieldChanged(to: newValue)
+            }
         }
 
-        @ViewBuilder private func proteinAndFat() -> some View {
-            HStack {
+        private func entry(_ name: LocalizedStringKey, _ field: EntryField, unit: String) -> some View {
+            Button { select(field) } label: {
                 HStack {
-                    Text("Fat")
-                    TextFieldWithToolBar(
-                        text: $state.fat,
-                        placeholder: "0",
-                        keyboardType: .numberPad,
-                        numberFormatter: mealFormatter,
-                        showArrows: true,
-                        previousTextField: { focusedField = previousField(from: .fat) },
-                        nextTextField: { focusedField = nextField(from: .fat) },
-                        unitsText: String(localized: "g", comment: "Units for carbs")
-                    )
-                    .focused($focusedField, equals: .fat)
+                    Text(name)
+                    Spacer()
+                    entryAmount(field, unit: unit)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityAddTraits(field == activeField ? .isSelected : [])
+        }
+
+        private func entryAmount(_ field: EntryField, unit: String) -> some View {
+            HStack {
+                Text(displayText(of: field))
+                    .monospacedDigit()
+                    .foregroundStyle(field == .bolus && colorScheme == .light ? Color.blue : .primary)
+                    .frame(minWidth: 36, alignment: .trailing)
+                    .overlay(alignment: .bottom) {
+                        if field == activeField {
+                            Capsule().fill(Color.blue).frame(height: 2).offset(y: 3)
+                        }
+                    }
+                Text(unit).foregroundStyle(.secondary)
+            }
+        }
+
+        private func gramsEntry(_ name: LocalizedStringKey, _ field: EntryField) -> some View {
+            entry(name, field, unit: String(localized: "g", comment: "Units for carbs"))
+        }
+
+        private var bolusEntry: some View {
+            HStack {
+                Text("Bolus")
+                Button { state.showInfo.toggle() } label: { Image(systemName: "info.circle") }
+                    .foregroundStyle(.blue)
+                    .buttonStyle(PlainButtonStyle())
+                    .accessibilityLabel(Text("About the recommendation"))
+
+                if showsRecommendation { recommendationButton }
+
+                Button { select(.bolus) } label: {
+                    HStack {
+                        Spacer()
+                        entryAmount(.bolus, unit: String(localized: "U", comment: "Units for bolus amount"))
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(Text("Bolus"))
+                .accessibilityValue(Text(displayText(of: .bolus)))
+                .accessibilityAddTraits(activeField == .bolus ? .isSelected : [])
+            }
+            .onChange(of: state.amount) {
+                // A filled-in dose comes with its own forecast.
+                guard !state.isFollowingBolus else { return }
+                Task {
+                    await state.updateForecasts()
+                }
+            }
+        }
+
+        private var keypad: some View {
+            VStack(spacing: 6) {
+                ForEach([[1, 2, 3], [4, 5, 6], [7, 8, 9]], id: \.self) { row in
+                    HStack(spacing: 6) {
+                        ForEach(row, id: \.self) { digit in
+                            keypadKey(.digit(digit)) { Text(verbatim: "\(digit)") }
+                        }
+                    }
+                }
+                HStack(spacing: 6) {
+                    keypadKey(.decimal) { Text(verbatim: decimalSeparator) }
+                        .disabled(activeField != .bolus)
+                        .opacity(activeField == .bolus ? 1 : 0.4)
+                        .accessibilityLabel(Text("Decimal point"))
+                    keypadKey(.digit(0)) { Text(verbatim: "0") }
+                    keypadKey(.delete) { Image(systemName: "delete.left") }
+                        .accessibilityLabel(Text("Delete"))
                 }
 
-                Divider().foregroundStyle(.primary).fontWeight(.bold).frame(width: 10)
-
-                HStack {
-                    Text("Protein")
-                    TextFieldWithToolBar(
-                        text: $state.protein,
-                        placeholder: "0",
-                        keyboardType: .numberPad,
-                        numberFormatter: mealFormatter,
-                        showArrows: true,
-                        previousTextField: { focusedField = previousField(from: .protein) },
-                        nextTextField: { focusedField = nextField(from: .protein) },
-                        unitsText: String(localized: "g", comment: "Units for carbs")
-                    )
-                    .focused($focusedField, equals: .protein)
-                }
+                // Kept apart from the numbers, so it isn't hit while typing.
+                enterKey.padding(.top, 8)
             }
+            .padding(6)
+            .background(.ultraThinMaterial)
         }
 
-        @ViewBuilder private func carbsTextField() -> some View {
-            HStack {
-                Text("Carbs")
-                Spacer()
-                TextFieldWithToolBar(
-                    text: $state.carbs,
-                    placeholder: "0",
-                    keyboardType: .numberPad,
-                    numberFormatter: mealFormatter,
-                    showArrows: true,
-                    previousTextField: { focusedField = previousField(from: .carbs) },
-                    nextTextField: { focusedField = nextField(from: .carbs) },
-                    unitsText: String(localized: "g", comment: "Units for carbs")
-                )
-                .focused($focusedField, equals: .carbs)
+        private func keypadKey(_ key: Keypad.Key, @ViewBuilder label: () -> some View) -> some View {
+            Button { press(key) } label: {
+                label()
+                    .font(.title2)
+                    .frame(maxWidth: .infinity)
+                    .frame(height: Config.keyHeight)
+                    .background(Color.chart, in: RoundedRectangle(cornerRadius: 8))
+                    .contentShape(Rectangle())
             }
-        }
-
-        /// Determines the next field to focus on based on the current focused field.
-        ///
-        /// This function handles the tab order navigation between input fields,
-        /// taking into account whether fat/protein fields are visible based on user settings.
-        ///
-        /// - Parameter current: The currently focused field
-        /// - Returns: The next field that should receive focus, or nil if there is no next field
-        private func nextField(from current: FocusedField) -> FocusedField? {
-            // If fat/protein fields are hidden, skip them in navigation
-            let showFPU = state.useFPUconversion
-
-            switch current {
-            case .fat:
-                return .protein
-            case .protein:
-                return .bolus
-            case .carbs:
-                return showFPU ? .fat : .bolus
-            case .bolus:
-                return .carbs
-            }
-        }
-
-        /// Determines the previous field to focus on based on the current focused field.
-        ///
-        /// This function handles the reverse tab order navigation between input fields,
-        /// taking into account whether fat/protein fields are visible based on user settings.
-        ///
-        /// - Parameter current: The currently focused field
-        /// - Returns: The previous field that should receive focus, or nil if there is no previous field
-        private func previousField(from current: FocusedField) -> FocusedField? {
-            let showFPU = state.useFPUconversion
-
-            switch current {
-            case .fat:
-                return .carbs
-            case .protein:
-                return .fat
-            case .carbs:
-                return .bolus
-            case .bolus:
-                return showFPU ? .protein : .carbs
-            }
+            .buttonStyle(KeypadButtonStyle())
+            .disabled(state.isSubmitting)
         }
 
         /// Current glucose and trend, then the insulin and carbs still active at the last loop.
@@ -270,6 +311,7 @@ extension Treatments {
                 TextFieldWithToolBarString(
                     text: $state.note,
                     placeholder: String(localized: "Note..."),
+                    textAlignment: .left,
                     maxLength: 25
                 )
 
@@ -322,7 +364,7 @@ extension Treatments {
 
         var body: some View {
             ZStack(alignment: .center) {
-                VStack {
+                VStack(spacing: 0) {
                     List {
                         Section {
                             statusBar
@@ -331,10 +373,14 @@ extension Treatments {
                         .listRowBackground(Color.chart)
 
                         Section {
-                            carbsTextField()
+                            gramsEntry("Carbs", .carbs)
 
                             if state.useFPUconversion {
-                                proteinAndFat()
+                                HStack {
+                                    gramsEntry("Fat", .fat)
+                                    Divider()
+                                    gramsEntry("Protein", .protein)
+                                }
 
                                 if showFatProteinOrderBanner {
                                     HStack {
@@ -391,40 +437,7 @@ extension Treatments {
                                 }
                             }
 
-                            HStack {
-                                Text("Bolus")
-                                Button(action: {
-                                    state.showInfo.toggle()
-                                }, label: {
-                                    Image(systemName: "info.circle")
-                                })
-                                    .foregroundStyle(.blue)
-                                    .buttonStyle(PlainButtonStyle())
-                                    .accessibilityLabel(Text("About the recommendation"))
-
-                                if showsRecommendation { recommendationButton }
-
-                                Spacer()
-                                TextFieldWithToolBar(
-                                    text: bolusFieldAmount,
-                                    placeholder: "0",
-                                    textColor: colorScheme == .dark ? .white : .blue,
-                                    maxLength: 5,
-                                    userWillEdit: { state.userTypedBolus() },
-                                    numberFormatter: formatter,
-                                    showArrows: true,
-                                    previousTextField: { focusedField = previousField(from: .bolus) },
-                                    nextTextField: { focusedField = nextField(from: .bolus) },
-                                    unitsText: String(localized: "U", comment: "Units for bolus amount")
-                                ).focused($focusedField, equals: .bolus)
-                                    .onChange(of: state.amount) {
-                                        // A filled-in dose comes with its own forecast.
-                                        guard !state.isFollowingBolus else { return }
-                                        Task {
-                                            await state.updateForecasts()
-                                        }
-                                    }
-                            }
+                            bolusEntry
 
                             if let notice = state.notice {
                                 Text(notice.text)
@@ -448,12 +461,12 @@ extension Treatments {
                         .listRowInsets(Config.rowInsets)
                         .listRowBackground(Color.chart)
                         .disabled(state.isSubmitting)
-
-                        treatmentButton
                     }
                     .listSectionSpacing(Config.sectionGap)
                     .contentMargins(.vertical, Config.sectionGap, for: .scrollContent)
                     .environment(\.defaultMinListRowHeight, Config.rowHeight)
+
+                    keypad
                 }
                 .blur(radius: state.isAwaitingDeterminationResult ? 5 : 0)
 
@@ -463,6 +476,8 @@ extension Treatments {
             }
             .padding(.top)
             .ignoresSafeArea(edges: .top)
+            // The note's keyboard slides over the keypad instead of pushing it up.
+            .ignoresSafeArea(.keyboard, edges: .bottom)
             .scrollContentBackground(.hidden).background(appState.trioBackgroundColor(for: colorScheme))
             .blur(radius: state.showInfo ? 3 : 0)
             .navigationTitle("Treatments")
@@ -494,11 +509,6 @@ extension Treatments {
                     state.isActive = true
                     if PropertyPersistentFlags.shared.hasSeenFatProteinOrderChange != true {
                         showFatProteinOrderBanner = true
-                    }
-
-                    // The screen has to finish opening before a field can take the focus.
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
-                        if focusedField == nil { focusedField = .carbs }
                     }
                 }
             }
@@ -563,61 +573,53 @@ extension Treatments {
             return (shouldConfirm, warningMessage, warningColor)
         }
 
-        var treatmentButton: some View {
-            let shouldDisplayBolusProgress = bolusInProgressForEntry
-
-            var treatmentButtonBackground = Color(.systemBlue)
-            if limitExceeded {
-                treatmentButtonBackground = Color(.systemRed)
-            } else if disableTaskButton {
-                treatmentButtonBackground = Color(.systemGray)
-            }
-
-            return Section {
-                if shouldDisplayBolusProgress {
-                    bolusInProgressView
-                        .listRowBackground(Color.clear)
-                        .listRowInsets(EdgeInsets(top: 4, leading: 0, bottom: 4, trailing: 0))
-                } else {
-                    Button {
-                        let shownBolus = state.amount
-                        guard state.mayUseBolus(shown: shownBolus) else { return }
-                        if bolusWarning.shouldConfirm {
-                            bolusToConfirm = shownBolus
-                            showConfirmDialogForBolusing = true
-                        } else {
-                            state.invokeTreatmentsTask(shownBolus: shownBolus)
-                        }
-                    } label: {
-                        HStack {
-                            taskButtonLabel
-                        }
-                        .font(.headline)
-                        .foregroundStyle(Color.white)
-                        .frame(maxWidth: .infinity, alignment: .center)
-                        .frame(height: 35)
+        /// The keypad's Enter: it says what it will do, and becomes the progress card while the bolus is given.
+        @ViewBuilder private var enterKey: some View {
+            if bolusInProgressForEntry {
+                bolusInProgressView
+            } else {
+                Button {
+                    let shownBolus = state.amount
+                    guard state.mayUseBolus(shown: shownBolus) else { return }
+                    if bolusWarning.shouldConfirm {
+                        bolusToConfirm = shownBolus
+                        showConfirmDialogForBolusing = true
+                    } else {
+                        state.invokeTreatmentsTask(shownBolus: shownBolus)
                     }
-                    .disabled(disableTaskButton)
-                    .listRowInsets(Config.rowInsets)
-                    .listRowBackground(treatmentButtonBackground)
-                    .shadow(radius: 3)
-                    .clipShape(RoundedRectangle(cornerRadius: 8))
-                    .glassActionSheet(
-                        Text(bolusWarning.warningMessage + " Bolus \(bolusToConfirm.description) U?"),
-                        isPresented: $showConfirmDialogForBolusing,
-                        actions: [
-                            GlassSheetAction(
-                                verbatim: bolusWarning.warningMessage
-                                    .isEmpty ? String(localized: "Enact Bolus") :
-                                    String(localized: "Ignore Warning and Enact Bolus"),
-                                role: bolusWarning.warningMessage.isEmpty ? nil : .destructive
-                            ) {
-                                state.invokeTreatmentsTask(shownBolus: bolusToConfirm)
-                            }
-                        ]
-                    )
+                } label: {
+                    taskButtonLabel
+                        .font(.headline)
+                        .lineLimit(2)
+                        .minimumScaleFactor(0.8)
+                        .foregroundStyle(Color.white)
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 56)
+                        .background(enterKeyColor, in: RoundedRectangle(cornerRadius: 12))
+                        .contentShape(Rectangle())
                 }
+                .buttonStyle(KeypadButtonStyle())
+                .disabled(disableTaskButton)
+                .glassActionSheet(
+                    Text(bolusWarning.warningMessage + " Bolus \(bolusToConfirm.description) U?"),
+                    isPresented: $showConfirmDialogForBolusing,
+                    actions: [
+                        GlassSheetAction(
+                            verbatim: bolusWarning.warningMessage
+                                .isEmpty ? String(localized: "Enact Bolus") :
+                                String(localized: "Ignore Warning and Enact Bolus"),
+                            role: bolusWarning.warningMessage.isEmpty ? nil : .destructive
+                        ) {
+                            state.invokeTreatmentsTask(shownBolus: bolusToConfirm)
+                        }
+                    ]
+                )
             }
+        }
+
+        private var enterKeyColor: Color {
+            if limitExceeded { return Color(.systemRed) }
+            return disableTaskButton ? Color(.systemGray) : Color(.systemBlue)
         }
 
         /// Card-style in-progress visualizer matching Home's `bolusView` look:
@@ -779,6 +781,12 @@ extension Treatments {
 
         private var disableTaskButton: Bool {
             bolusInProgressForEntry || state.isSubmitting || state.isWaitingForDose || limitExceeded
+        }
+    }
+
+    private struct KeypadButtonStyle: ButtonStyle {
+        func makeBody(configuration: Configuration) -> some View {
+            configuration.label.opacity(configuration.isPressed ? 0.5 : 1)
         }
     }
 

@@ -12,9 +12,6 @@ public struct TextFieldWithToolBar: View {
     var isDismissible: Bool
     var textFieldDidBeginEditing: (() -> Void)?
     var textDidChange: ((Decimal) -> Void)?
-    /// Called just before a change the user makes, even if the value stays the same. Never for changes made by Beta, or
-    /// for typing the field rejects.
-    var userWillEdit: (() -> Void)?
     var numberFormatter: NumberFormatter
     var allowDecimalSeparator: Bool
     var showArrows: Bool
@@ -26,8 +23,6 @@ public struct TextFieldWithToolBar: View {
 
     @FocusState private var isFocused: Bool
     @State private var localText: String = ""
-    /// What the user just typed, until the field accepts it.
-    @State private var typedText: String?
     // State flag to track if the field was intentionally cleared to zero
     @State private var isZeroCleared: Bool = false
 
@@ -42,7 +37,6 @@ public struct TextFieldWithToolBar: View {
         isDismissible: Bool = true,
         textFieldDidBeginEditing: (() -> Void)? = nil,
         textDidChange: ((Decimal) -> Void)? = nil,
-        userWillEdit: (() -> Void)? = nil,
         numberFormatter: NumberFormatter,
         allowDecimalSeparator: Bool = true,
         showArrows: Bool = false,
@@ -62,7 +56,6 @@ public struct TextFieldWithToolBar: View {
         self.isDismissible = isDismissible
         self.textFieldDidBeginEditing = textFieldDidBeginEditing
         self.textDidChange = textDidChange
-        self.userWillEdit = userWillEdit
         self.numberFormatter = numberFormatter
         self.numberFormatter.numberStyle = .decimal
         self.allowDecimalSeparator = allowDecimalSeparator
@@ -74,27 +67,9 @@ public struct TextFieldWithToolBar: View {
         self.unitsTextColor = unitsTextColor
     }
 
-    /// Only the keyboard writes through this. Changes made by Beta set `localText` itself.
-    private var keyboardText: Binding<String> {
-        Binding(
-            get: { localText },
-            set: { newText in
-                if newText != localText { typedText = newText }
-                localText = newText
-            }
-        )
-    }
-
-    /// Call before storing the value of `newText`, which the field has accepted.
-    private func acceptIfTyped(_ newText: String) {
-        guard typedText == newText else { return }
-        typedText = nil
-        userWillEdit?()
-    }
-
     public var body: some View {
         HStack {
-            TextField(placeholder, text: keyboardText)
+            TextField(placeholder, text: $localText)
                 .focused($isFocused)
                 .multilineTextAlignment(textAlignment)
                 .foregroundColor(textColor)
@@ -103,7 +78,6 @@ public struct TextFieldWithToolBar: View {
                     if isFocused {
                         ToolbarItemGroup(placement: .keyboard) {
                             Button(action: {
-                                userWillEdit?()
                                 localText = ""
                                 text = 0
                                 isZeroCleared = true // Mark as cleared to prevent showing "0"
@@ -180,7 +154,6 @@ public struct TextFieldWithToolBar: View {
                         // e.g., "10.1" -> "10." - Keep decimal separator without adding trailing zero
                         if newValue.hasSuffix(decimalSeparator) {
                             if let decimal = Decimal(string: newValue + "0", locale: numberFormatter.locale) {
-                                acceptIfTyped(newValue)
                                 text = decimal
                                 textDidChange?(decimal)
                             }
@@ -201,7 +174,6 @@ public struct TextFieldWithToolBar: View {
                                 localText = newParts[0] + decimalSeparator + "0"
 
                                 if let decimal = Decimal(string: localText, locale: numberFormatter.locale) {
-                                    acceptIfTyped(newValue)
                                     text = decimal
                                     textDidChange?(decimal)
                                 }
@@ -254,7 +226,6 @@ public struct TextFieldWithToolBar: View {
     private func handleTextChange(_ oldValue: String, _ newValue: String) {
         // Handle empty input (clear operation)
         if newValue.isEmpty {
-            acceptIfTyped(newValue)
             text = 0
             isZeroCleared = true
             textDidChange?(0)
@@ -264,10 +235,7 @@ public struct TextFieldWithToolBar: View {
         // Remove leading zeros except for decimal values (e.g., "0.5")
         // This prevents inputs like "01", "0123", etc. but allows "0.5"
         if newValue.count > 1 && newValue.hasPrefix("0") && !newValue.hasPrefix("0" + (numberFormatter.decimalSeparator ?? ".")) {
-            let withoutZero = String(newValue.dropFirst())
-            // Still the user's typing, judged when the change below comes back here.
-            if typedText == newValue { typedText = withoutZero }
-            localText = withoutZero
+            localText = String(newValue.dropFirst())
             return
         }
 
@@ -320,7 +288,6 @@ public struct TextFieldWithToolBar: View {
 
         // Parse and validate the decimal value
         if let decimal = Decimal(string: processedText, locale: numberFormatter.locale) {
-            acceptIfTyped(newValue)
             if let maxValue = maxValue, decimal > maxValue {
                 // Cap at maximum allowed value
                 text = maxValue

@@ -87,3 +87,51 @@ enum QuickMeal {
         }
     }
 }
+
+/// What the meal screen's own keypad types. Text uses "." whatever the phone's language.
+enum Keypad {
+    enum Key: Hashable {
+        case digit(Int)
+        case decimal
+        case delete
+    }
+
+    enum Amount {
+        case grams
+        case units
+
+        var maxWholeDigits: Int { self == .grams ? 3 : 2 }
+        var maxDecimals: Int { self == .grams ? 0 : 3 }
+        var maxLength: Int { self == .grams ? 3 : 5 }
+    }
+
+    /// The text the next key adds to. An amount Beta filled in is replaced, never typed onto: "4" after Beta's 1 U
+    /// must be 4 U, not 14 U.
+    static func startingText(typed: String?, value: Decimal, isOwnEntry: Bool) -> String {
+        guard isOwnEntry else { return "" }
+        if let typed, self.value(of: typed) == value { return typed }
+        return value == 0 ? "" : "\(value)"
+    }
+
+    /// The text after pressing a key, or nil if the key does nothing.
+    static func press(_ key: Key, after text: String, in amount: Amount) -> String? {
+        switch key {
+        case .delete:
+            return String(text.dropLast())
+        case .decimal:
+            guard amount.maxDecimals > 0, !text.contains("."), text.count < amount.maxLength else { return nil }
+            return (text.isEmpty ? "0" : text) + "."
+        case let .digit(digit):
+            let new = (text == "0" ? "" : text) + "\(digit)"
+            let parts = new.split(separator: ".", omittingEmptySubsequences: false)
+            guard new.count <= amount.maxLength, parts[0].count <= amount.maxWholeDigits,
+                  parts.count < 2 || parts[1].count <= amount.maxDecimals
+            else { return nil }
+            return new
+        }
+    }
+
+    static func value(of text: String) -> Decimal {
+        Decimal(string: text.hasSuffix(".") ? String(text.dropLast()) : text, locale: Locale(identifier: "en_US_POSIX")) ?? 0
+    }
+}

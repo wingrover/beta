@@ -1,6 +1,10 @@
 > **Narrowed on 2026-12-26: only the meal screen is being built** (items 3 and 4, and the safety rules that touch the screen).
 > The rest was dropped by the owner's choice; the widget bolus (`2026-12-22-widget-bolus-design.md`) replaced the Meal widget described here.
 
+> **Layout changed on 2026-12-27, approved by the owner from a drawing:** the forecast graph is replaced by one bar (glucose, trend,
+> IOB, COB). The screen has its own number keypad, always showing and starting on Carbs. Its Enter key replaces the button and says
+> what it will do. Everything fits an iPhone 14 without scrolling. The fat and protein row still follows its setting.
+
 # Quick Meal: carbs to bolus in one confirm
 
 **Change:** three quick ways to log a meal and give the recommended bolus with one confirm: a Meal button on the lock-screen Live Activity (opens Beta, Face ID), a Meal Shortcut (Beta stays closed, confirm pop-up), and a Beta home-screen widget with preset carb buttons (Beta stays closed, confirm in the widget).

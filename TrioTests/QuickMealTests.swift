@@ -1,5 +1,11 @@
 import Foundation
 import Testing
+#if !TRIO_ALGORITHM_PACKAGE
+    import CoreData
+    import SwiftUI
+    import Swinject
+    import UIKit
+#endif
 
 @testable import Trio
 
@@ -83,6 +89,52 @@ private func ago(_ seconds: TimeInterval) -> Date { now.addingTimeInterval(-seco
             #expect(!text.contains("not given"))
             #expect(text.contains("The meal was saved") == mealSaved)
         }
+    }
+}
+
+@Suite("Meal screen: keypad") struct KeypadTests {
+    /// Presses the keys in order, starting from `start`. "<" is delete.
+    private func type(_ keys: String, in amount: Keypad.Amount, from start: String = "") -> String {
+        keys.reduce(start) { text, character in
+            let key: Keypad.Key = character == "<" ? .delete : character == "." ? .decimal : .digit(Int(String(character))!)
+            return Keypad.press(key, after: text, in: amount) ?? text
+        }
+    }
+
+    @Test("Grams are up to three digits, without decimals") func grams() {
+        #expect(type("45", in: .grams) == "45")
+        #expect(type("1234", in: .grams) == "123")
+        #expect(type("4.5", in: .grams) == "45")
+        #expect(type("045", in: .grams) == "45")
+        #expect(type("45<<<", in: .grams) == "")
+    }
+
+    @Test("Units take a decimal point") func units() {
+        #expect(type("2.05", in: .units) == "2.05")
+        #expect(type(".5", in: .units) == "0.5")
+        #expect(type("1..5", in: .units) == "1.5")
+        #expect(type("123", in: .units) == "12")
+        #expect(type("0.0255", in: .units) == "0.025")
+        #expect(type("12.055", in: .units) == "12.05")
+        #expect(type("2.5<", in: .units) == "2.")
+    }
+
+    @Test("Text is read as the amount it shows") func values() {
+        #expect(Keypad.value(of: "") == 0)
+        #expect(Keypad.value(of: "2.") == 2)
+        #expect(Keypad.value(of: "0.") == 0)
+        #expect(Keypad.value(of: "2.05") == Decimal(205) / 100)
+        #expect(Keypad.value(of: "45") == 45)
+    }
+
+    @Test("The first key replaces Beta's bolus and adds to the user's own") func startingText() {
+        #expect(Keypad.startingText(typed: nil, value: 4, isOwnEntry: false) == "")
+        #expect(Keypad.startingText(typed: "4.", value: 4, isOwnEntry: false) == "")
+        #expect(Keypad.startingText(typed: nil, value: 4, isOwnEntry: true) == "4")
+        #expect(Keypad.startingText(typed: "4.", value: 4, isOwnEntry: true) == "4.")
+        #expect(Keypad.startingText(typed: nil, value: 0, isOwnEntry: true) == "")
+        // A preset changed the carbs after they were typed.
+        #expect(Keypad.startingText(typed: "40", value: 55, isOwnEntry: true) == "55")
     }
 }
 
@@ -490,6 +542,80 @@ private func ago(_ seconds: TimeInterval) -> Date { now.addingTimeInterval(-seco
                 // Or the next loop result would close the screen, and the alert with it.
                 #expect(!state.addButtonPressed)
             }
+        }
+    }
+
+    /// Draws the real screen and checks that nothing needs scrolling on an iPhone 14, with every optional row showing.
+    @Suite("Meal screen: layout", .serialized) @MainActor struct MealScreenLayoutTests {
+        @Test("Everything fits above the keypad", arguments: ["meal", "full", "old"]) func fits(kind: String) async throws {
+            let stack = try await CoreDataStack.createForTests()
+            let context = stack.newTaskContext()
+            let date = kind == "old" ? Date().addingTimeInterval(-22 * 60) : Date()
+            let (glucose, determination) = await context.perform {
+                let glucose = GlucoseStored(context: context)
+                glucose.glucose = 140
+                glucose.date = date
+                glucose.direction = "FortyFiveUp"
+                return (glucose, OrefDetermination(context: context))
+            }
+
+            let state = Treatments.StateModel()
+            // Keeps the screen from connecting itself to the app's own storage and pump.
+            state.isInitial = false
+            state.units = .mmolL
+            state.maxBolus = 10
+            state.maxCarbs = 200
+            state.currentBG = 140
+            state.minPredBG = 100
+            state.iob = 1.2
+            state.cob = 20
+            state.lastLoopDate = date
+            state.glucoseFromPersistence = [glucose]
+            state.determination = [determination]
+            state.useFPUconversion = true
+            state.carbs = 40
+            state.insulinCalculated = 4
+            state.amount = kind == "old" ? 0 : 4
+            if kind == "full" {
+                state.fattyMeals = true
+                state.sweetMeals = true
+                state.minPredBG = 50
+                state.userEditedBolus = true
+                state.amount = 3
+            }
+            state.isDoseReady = true
+
+            let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+            let window = UIWindow(windowScene: scene)
+            let host = UIHostingController(rootView: NavigationStack {
+                Treatments.RootView(resolver: Container(), state: state)
+            }.environment(AppState()))
+            window.rootViewController = host
+            window.isHidden = false
+            // An iPhone 14 has 763 points between its safe areas. The simulator's phone may have more.
+            let usable = window.bounds.height - window.safeAreaInsets.top - window.safeAreaInsets.bottom
+            host.additionalSafeAreaInsets.bottom = max(0, usable - 763)
+            defer { window.isHidden = true }
+            try await Task.sleep(for: .seconds(1))
+            window.layoutIfNeeded()
+
+            let picture = UIGraphicsImageRenderer(bounds: window.bounds).pngData { _ in
+                window.drawHierarchy(in: window.bounds, afterScreenUpdates: true)
+            }
+            // The unit test workflow keeps these pictures.
+            let folder = URL(fileURLWithPath: "/tmp/trio-screens")
+            try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            try? picture.write(to: folder.appendingPathComponent("meal-screen-\(kind).png"))
+
+            let list = try #require(firstList(in: window))
+            let room = list.bounds.height - list.adjustedContentInset.top - list.adjustedContentInset.bottom
+            #expect(list.contentSize.height > 100)
+            #expect(list.contentSize.height <= room, "\(list.contentSize.height) points of rows in \(room)")
+        }
+
+        private func firstList(in view: UIView) -> UICollectionView? {
+            if let list = view as? UICollectionView { return list }
+            return view.subviews.lazy.compactMap { firstList(in: $0) }.first
         }
     }
 #endif
