@@ -650,12 +650,12 @@ final class BaseAPSManager: APSManager, Injectable {
                     $0.bolusDidFail()
                 }
             }
-            callback?(false, String(localized: "Error! Failed to enact bolus.", comment: "Error message for enacting a bolus"))
+            callback?(false, BolusResult.refusalText)
             return
         }
 
         guard let pump = pumpManager else {
-            callback?(false, String(localized: "Error! Failed to enact bolus.", comment: "Error message for enacting a bolus"))
+            callback?(false, BolusResult.refusalText)
             return
         }
 
