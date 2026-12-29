@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Runs the insulin algorithm and carb widget tests on Linux, no Mac or Xcode needed.
+# Runs the insulin algorithm, carb widget, watch bolus and meal screen rule tests on Linux, no Mac or Xcode needed.
 # It cannot compile the app itself: screens, Core Data, pump and CGM code need Xcode.
 #
 #   LinuxTests/run.sh              all tests
@@ -19,8 +19,13 @@ files=(
     APS/OpenAPSSwift
     APS/Extensions/DecimalExtensions.swift
     Models/CarbWidget.swift
+    Models/QuickMeal.swift
     Application/AppReadiness.swift
     Shortcuts/CarbWidget/CarbWidgetLogger.swift
+    Services/WatchBolus/WatchBolusMessage.swift
+    Services/WatchBolus/WatchBolusLedger.swift
+    Services/WatchBolus/WatchBolusService.swift
+    Services/WatchBolus/WatchBolusHelpers.swift
     Services/BolusSafety/BolusOffer.swift
 )
 for name in $(names algorithmModels); do files+=("Models/$name.swift"); done
@@ -34,7 +39,9 @@ sed -i '/^extension CarbWidgetLogger {$/,/^}$/d' "$stage/Sources/Shortcuts/CarbW
 cp "$repo/LinuxTests/LinuxShims.swift" "$stage/Sources/"
 cp "$repo/LinuxTests/Package.swift" "$stage/"
 cp -r "$repo/TrioTests/OpenAPSSwiftTests" "$repo/TrioTests/CarbWidgetTests.swift" \
-    "$repo/TrioTests/BolusOfferTests.swift" "$stage/Tests/"
+    "$repo/TrioTests/WatchBolusTests.swift" \
+    "$repo/TrioTests/BolusOfferTests.swift" \
+    "$repo/TrioTests/QuickMealTests.swift" "$stage/Tests/"
 
 docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp -v "$stage:/work" -w /work \
     swift:6.2 swift test "$@"

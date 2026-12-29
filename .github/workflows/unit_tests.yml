@@ -317,6 +317,14 @@ jobs:
           path: xcodebuild.log
           if-no-files-found: ignore
 
+      - name: Upload pictures of screens
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: screens
+          path: /tmp/trio-screens
+          if-no-files-found: ignore
+
       # Per-phase wall-clock + cache signals, written to the run SUMMARY panel
       # (not the step log). On a failed build only the phases that ran appear.
       - name: Benchmark summary

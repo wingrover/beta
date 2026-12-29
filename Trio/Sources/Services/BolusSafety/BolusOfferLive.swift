@@ -109,6 +109,25 @@ final class BolusOfferService: Injectable {
         }
     }
 
+    /// The meal screen's last check, just before it saves anything. Nil means the dose may be given. The screen checks the
+    /// age of its glucose and loop itself.
+    ///
+    /// A dose the user typed is only refused if the pump plainly can't give it. For Beta's own dose, `determinedAt` says
+    /// which loop result it was worked out from: a newer one means it is out of date.
+    func mealScreenRefusal(_ units: Decimal, isTyped: Bool, determinedAt: Date?) async -> BolusOffer.Reason? {
+        if isTyped {
+            var pump = pumpState
+            pump?.isUncertain = false
+            return BolusOffer.refusal(pump, ahead: false)
+        }
+
+        let basis = await currentBasis()
+        guard basis.isComplete, let history = await pastBoluses(determinedAt: basis.determinedAt) else { return .noData }
+        guard basis.determinedAt == determinedAt else { return .notReady }
+        if let reason = BolusOffer.refusal(pumpState, ahead: false) { return reason }
+        return history.blocks(units, at: Date()) ? .recentBolus : nil
+    }
+
     /// Asks the pump for a bolus, once, and reports as soon as the outcome is known. The caller must have checked the dose.
     /// `mayStart` is asked at the last moment before the pump command.
     func bolus(_ units: Decimal, mayStart: () -> Bool, report: @escaping (BolusResult) -> Void) async {
