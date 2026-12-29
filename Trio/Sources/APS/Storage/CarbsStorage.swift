@@ -72,7 +72,8 @@ final class BaseCarbsStorage: CarbsStorage, Injectable {
             entriesToStore.append(additionalEntry)
         }
 
-        await saveCarbsToCoreData(entries: entriesToStore, areFetchedFromRemote: areFetchedFromRemote)
+        // Throws when the entry was not saved, so no caller can report carbs that are missing from the algorithm's input.
+        try await saveCarbsToCoreData(entries: entriesToStore, areFetchedFromRemote: areFetchedFromRemote)
         await saveCarbEquivalents(entries: entriesToStore, areFetchedFromRemote: areFetchedFromRemote)
     }
 
@@ -282,12 +283,12 @@ final class BaseCarbsStorage: CarbsStorage, Injectable {
         }
     }
 
-    private func saveCarbsToCoreData(entries: [CarbsEntry], areFetchedFromRemote: Bool) async {
+    private func saveCarbsToCoreData(entries: [CarbsEntry], areFetchedFromRemote: Bool) async throws {
         guard let entry = entries.last else { return }
 
         let context = makeContext()
         context.name = "saveCarbsToCoreData"
-        await context.perform {
+        try await context.perform {
             let newItem = CarbEntryStored(context: context)
             newItem.date = entry.actualDate ?? entry.createdAt
             newItem.carbs = Double(truncating: NSDecimalNumber(decimal: entry.carbs))
@@ -308,7 +309,9 @@ final class BaseCarbsStorage: CarbsStorage, Injectable {
                 guard context.hasChanges else { return }
                 try context.save()
             } catch {
-                print(error.localizedDescription)
+                debug(.storage, "\(DebuggingIdentifiers.failed) Failed to save carbs: \(error)")
+                context.rollback()
+                throw error
             }
         }
     }

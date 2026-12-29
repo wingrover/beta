@@ -118,7 +118,5 @@ trailingClosures \
 --exclude DanaKit \
 --exclude MedtrumKit \
 --exclude OmnipodKit \
---exclude LibreLoop \
---exclude LibreCRKit \
 --exclude LoopAlgorithm \
 --exclude AccuChekKit

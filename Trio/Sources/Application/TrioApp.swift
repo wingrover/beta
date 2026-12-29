@@ -83,6 +83,7 @@ extension Notification.Name {
         if #available(iOS 16.2, *) {
             _ = resolver.resolve(LiveActivityManager.self)!
         }
+        _ = resolver.resolve(CarbWidgetSnapshotWriter.self)!
         _ = resolver.resolve(IOBService.self)!
         _ = resolver.resolve(GlucoseAlertCoordinator.self)!
         _ = resolver.resolve(NotLoopingMonitor.self)!
@@ -201,6 +202,7 @@ extension Notification.Name {
                     cleanupOldData()
 
                     self.initState.complete = true
+                    AppReadiness.state = .ready
 
                     // Notifications handling
                     // Notify of completed initialization
@@ -223,6 +225,7 @@ extension Notification.Name {
 
                 await MainActor.run {
                     self.initState.error = true
+                    AppReadiness.state = .failed
                     Foundation.NotificationCenter.default.post(name: .initializationError, object: nil)
                 }
             }
@@ -304,6 +307,7 @@ extension Notification.Name {
     private func retryCoreDataInitialization() {
         showLoadingError = false
         initState.error = false
+        AppReadiness.state = .starting
         deferredInitialization()
     }
 
