@@ -72,6 +72,22 @@ final class BaseGarminManager: NSObject, GarminManager, Injectable {
     /// Keeps references to watch apps (both watchface & data field) for each registered device.
     private var watchApps: [IQApp] = []
 
+    /// The Beta Bolus watch app. Must match the `id` in `Garmin/BolusApp/manifest.xml`.
+    static let bolusAppUUID = UUID(uuidString: "5BBB87F4-61AE-475C-9C5A-AE474E10C7EB")!
+
+    /// The Beta Bolus app on each registered device. Kept out of `watchApps` so that
+    /// watch-state broadcasts never reach it.
+    private var bolusApps: [IQApp] = []
+
+    /// Answers the Beta Bolus app. Built on first use, which must be after the app is ready, and only on the main thread.
+    private lazy var watchBolus = WatchBolusConnection(resolver: TrioApp.resolver) { [weak self] reply in
+        DispatchQueue.main.async { self?.sendDoseProgress(reply) }
+    }
+
+    /// The Beta Bolus app that last asked for a dose, which is told how that dose goes. Main thread only.
+    private var dosingApp: IQApp?
+    private var doseReplyLimit = WatchBolusReplyLimit()
+
     /// A set of Combine cancellables for managing the lifecycle of various subscriptions.
     private var cancellables = Set<AnyCancellable>()
 
@@ -189,7 +205,15 @@ final class BaseGarminManager: NSObject, GarminManager, Injectable {
         super.init()
         injectServices(resolver)
 
-        connectIQ?.initialize(withUrlScheme: "Trio", uiOverrideDelegate: self)
+        // The restoration identifier lets iOS relaunch the app in the background when a watch
+        // message arrives after the app was suspended and removed from memory. Keep it stable:
+        // iOS matches it across launches. The message that woke the app may itself be lost,
+        // because this manager is only created once Core Data has loaded.
+        connectIQ?.initialize(
+            withUrlScheme: "Trio",
+            uiOverrideDelegate: self,
+            stateRestorationIdentifier: "BaseGarminManager.connectIQ"
+        )
 
         restoreDevices()
 
@@ -755,6 +779,7 @@ final class BaseGarminManager: NSObject, GarminManager, Injectable {
     /// - Parameter devices: The devices to register.
     private func registerDevices(_ devices: [IQDevice]) {
         watchApps.removeAll()
+        bolusApps.removeAll()
 
         // Reset broadcast hash so newly registered apps receive data
         // Without this, hash deduplication could skip sending to new apps if data unchanged
@@ -786,6 +811,13 @@ final class BaseGarminManager: NSObject, GarminManager, Injectable {
                 debugGarmin("Garmin: Registered \(appDetailedName(for: datafieldUUID))")
                 watchApps.append(datafieldApp)
                 connectIQ?.register(forAppMessages: datafieldApp, delegate: self)
+            }
+
+            // Always register the bolus app, whatever the watchface and datafield settings
+            if let bolusApp = IQApp(uuid: Self.bolusAppUUID, store: UUID(), device: device) {
+                debugGarmin("Garmin: Registered bolus app")
+                bolusApps.append(bolusApp)
+                connectIQ?.register(forAppMessages: bolusApp, delegate: self)
             }
         }
     }
@@ -963,8 +995,21 @@ final class BaseGarminManager: NSObject, GarminManager, Injectable {
     ///   - app: The `IQApp` instance representing the watchface or data field.
     ///   - appName: The display name of the app for logging.
     ///   - isRetry: Whether this is a retry attempt (to prevent infinite retries).
-    private func sendMessage(_ msg: Any, to app: IQApp, appName: String, isRetry: Bool = false) {
-        connectIQ?.sendMessage(
+    ///   - mayRetry: `false` for a message that would be out of date by the time of a retry.
+    ///   - whenDone: Called once the message has been sent, or has failed for good.
+    private func sendMessage(
+        _ msg: Any,
+        to app: IQApp,
+        appName: String,
+        isRetry: Bool = false,
+        mayRetry: Bool = true,
+        whenDone: (() -> Void)? = nil
+    ) {
+        guard let connectIQ else {
+            whenDone?()
+            return
+        }
+        connectIQ.sendMessage(
             msg,
             to: app,
             progress: { _, _ in },
@@ -972,20 +1017,72 @@ final class BaseGarminManager: NSObject, GarminManager, Injectable {
                 switch result {
                 case .success:
                     debug(.watchManager, "Garmin: Successfully sent to \(appName)")
+                    whenDone?()
                 default:
                     if isRetry {
                         debug(.watchManager, "Garmin: FAILED to send to \(appName) (retry also failed)")
+                        whenDone?()
+                    } else if !mayRetry {
+                        debug(.watchManager, "Garmin: FAILED to send to \(appName) - not retrying")
+                        whenDone?()
                     } else {
                         debug(.watchManager, "Garmin: FAILED to send to \(appName) - will retry in 2s")
                         // Retry after delay - SDK may need time after re-registration
                         DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
                             self?.debugGarmin("Garmin: Retrying send to \(appName)")
-                            self?.sendMessage(msg, to: app, appName: appName, isRetry: true)
+                            self?.sendMessage(msg, to: app, appName: appName, isRetry: true, whenDone: whenDone)
                         }
                     }
                 }
             }
         )
+    }
+
+    // MARK: - Bolus App
+
+    /// Answers a message from the Beta Bolus watch app. `WatchBolusService` decides whether it gives insulin.
+    /// `readyDevices` is not checked, because a message coming in shows the link is up.
+    private func receivedBolusAppMessage(_ message: Any, from app: IQApp) {
+        guard let request = WatchBolus.Request(message) else {
+            debug(.watchManager, "Garmin: Ignoring unreadable message from bolus app")
+            return
+        }
+
+        debugGarmin("Garmin: Received message from bolus app")
+        Task { @MainActor in
+            let background = BackgroundTime("Watch bolus request")
+            if case .give = request { self.dosingApp = app }
+
+            do {
+                try await AppReadiness.waitUntilReady()
+            } catch {
+                debug(.watchManager, "Garmin: Not answering bolus app, because the app isn't ready")
+                background.end()
+                return
+            }
+
+            // The main queue keeps answers and progress in the order the service gave them.
+            await self.watchBolus.handle(request) { reply in
+                DispatchQueue.main.async {
+                    self.sendMessage(reply, to: app, appName: "bolus app", whenDone: { background.end() })
+                }
+            }
+        }
+    }
+
+    /// Tells the watch how its dose is going. Call on the main thread.
+    private func sendDoseProgress(_ reply: [String: Any]) {
+        guard let app = dosingApp, doseReplyLimit.allows(reply, at: Date()) else { return }
+
+        // A late copy of "delivering" could arrive after the news that the dose is over, so it is never sent again.
+        guard !WatchBolusReplyLimit.isDelivering(reply) else {
+            sendMessage(reply, to: app, appName: "bolus app", mayRetry: false)
+            return
+        }
+        Task { @MainActor in
+            let background = BackgroundTime("Watch bolus outcome")
+            self.sendMessage(reply, to: app, appName: "bolus app", whenDone: { background.end() })
+        }
     }
 }
 
@@ -1075,6 +1172,12 @@ extension BaseGarminManager: IQUIOverrideDelegate, IQDeviceEventDelegate, IQAppM
             debug(.watchManager, "Garmin: Received message from app with undefined UUID - ignoring")
             return
         }
+
+        if appUUID == Self.bolusAppUUID {
+            receivedBolusAppMessage(message, from: app)
+            return
+        }
+
         let appName = appDisplayName(for: appUUID)
         debugGarmin("Garmin: Received message '\(message)' from \(appName)")
 

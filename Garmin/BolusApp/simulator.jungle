@@ -1,0 +1,3 @@
+# For Garmin's simulator only. The real phone link is left out, and a pretend Beta takes its place.
+project.manifest = manifest.xml
+base.excludeAnnotations = realPhone
